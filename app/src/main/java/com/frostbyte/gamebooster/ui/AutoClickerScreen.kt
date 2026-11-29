@@ -1,6 +1,8 @@
 package com.frostbyte.gamebooster.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frostbyte.gamebooster.data.ClickTarget
 import com.frostbyte.gamebooster.data.ClickerStore
+import com.frostbyte.gamebooster.data.MultiClickerStore
 import com.frostbyte.gamebooster.data.Prefs
 import com.frostbyte.gamebooster.service.ClickerService
 import com.frostbyte.gamebooster.system.Perms
@@ -121,6 +125,8 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                 ClickerService.instance?.refreshMarkers()
             }
         }
+
+        MultiTargetsCard(a11y, version) { version++ }
 
         GlassCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -219,6 +225,118 @@ private fun ClickerCard(index: Int, version: Int, onChanged: () -> Unit) {
     }
 }
 
+
+/**
+ * Multi Targets Mode: unlike the two fixed clickers above, this is an open-ended list of tap points you build
+ * on screen with the floating bar's + button. This card is the in-app control centre: switch it on/off,
+ * see how many targets you've placed, tune each one's speed without opening the game, and read how the
+ * floating bar works.
+ */
+@Composable
+private fun MultiTargetsCard(a11y: Boolean, version: Int, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val on = remember(version) { ClickerService.instance?.multi?.barVisible ?: false }
+    val count = remember(version) { MultiClickerStore.count(context) }
+    val shieldOn = remember(version) { ClickerService.instance?.hasShield() ?: false }
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Multi Targets Mode", color = Frost.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        if (count > 0) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Frost.Cyan).padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) { Text("$count", color = Frost.Bg, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    Text(
+                        "As many tap points as you want, each with its own speed \u2014 not just the two fixed clickers above",
+                        color = Frost.Muted, fontSize = 11.sp,
+                    )
+                }
+                Switch(
+                    checked = on,
+                    enabled = a11y,
+                    onCheckedChange = { checked ->
+                        val svc = ClickerService.instance
+                        if (checked) svc?.multi?.show() else svc?.multi?.hide()
+                        onChanged()
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
+                )
+            }
+
+            if (!a11y) {
+                Text("Switch the Auto Clicker service on first (Step 1 above).", color = Frost.Warm, fontSize = 12.sp)
+            } else if (on) {
+                Text(
+                    "\u2795 add a target \u00B7 \u270E drag to move / tap a target to set its speed \u00B7 \uD83D\uDDD1 tap a target to remove it \u00B7 " +
+                        "\u2699 default speed for new targets \u00B7 \uD83D\uDEE1 ghost-touch shield (" + (if (shieldOn) "on" else "off") + ") \u00B7 \u2715 close",
+                    color = Frost.Muted, fontSize = 11.sp,
+                )
+            }
+
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "\u2039 Hide configurations" else "Manage configurations \u203A", color = Frost.Cyan, fontSize = 12.sp)
+            }
+
+            if (expanded) {
+                if (count == 0) {
+                    Text("No targets yet. Switch Multi Targets Mode on and tap \u2795 on the floating bar.", color = Frost.Muted, fontSize = 12.sp)
+                } else {
+                    MultiClickerStore.all(context).forEachIndexed { i, t ->
+                        MultiTargetRow(i + 1, t.id, version, onChanged)
+                    }
+                }
+                OutlinedButton(onClick = { MultiClickerStore.clearAll(context); ClickerService.instance?.multi?.refreshMarkers(); onChanged() }) {
+                    Text("Remove all targets", color = Frost.Critical, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiTargetRow(label: Int, id: Int, version: Int, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    var t by remember(version, id) { mutableStateOf(MultiClickerStore.get(context, id)) }
+    var delaySec by remember(version, id) { mutableFloatStateOf(t.delayMs / 1000f) }
+    var holdMs by remember(version, id) { mutableFloatStateOf(t.holdMs.toFloat()) }
+
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Target $label", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (t.placed) "Position: X ${t.x} \u00B7 Y ${t.y}" else "Not placed yet \u2014 drag it in-game first",
+                    color = Frost.Muted, fontSize = 11.sp,
+                )
+            }
+            TextButton(onClick = {
+                MultiClickerStore.remove(context, id)
+                ClickerService.instance?.multi?.refreshMarkers()
+                onChanged()
+            }) { Text("Delete", color = Frost.Critical, fontSize = 12.sp) }
+        }
+        Text(
+            "Taps every %.2f s \u00B7 holds for ${holdMs.toInt()} ms".format(delaySec),
+            color = Frost.Text, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp),
+        )
+        Slider(
+            value = delaySec.coerceIn(0.02f, 10f),
+            onValueChange = { delaySec = it },
+            onValueChangeFinished = {
+                MultiClickerStore.setDelay(context, id, (delaySec * 1000).toLong())
+                t = MultiClickerStore.get(context, id)
+            },
+            valueRange = 0.02f..10f,
+            colors = SliderDefaults.colors(thumbColor = Frost.Cyan, activeTrackColor = Frost.Cyan, inactiveTrackColor = Frost.CardEdge),
+        )
+    }
+}
 
 /** Hold key + fast-tap key loop (made for fishing minigames: hold to cast, tap fast to reel, repeat). */
 @Composable

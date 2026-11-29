@@ -88,11 +88,37 @@ object Prefs {
     fun clickerRunning(c: Context): Boolean = sp(c).getBoolean("clicker_running", false)
     fun setClickerRunning(c: Context, v: Boolean) { sp(c).edit().putBoolean("clicker_running", v).apply() }
 
-    // ---- auto clicker (generic helpers used by Clicker.kt) ----
+    // ---- auto clicker (generic helpers used by Clicker.kt and MultiClicker.kt) ----
     fun getInt(c: Context, key: String, def: Int): Int = sp(c).getInt(key, def)
     fun putInt(c: Context, key: String, v: Int) { sp(c).edit().putInt(key, v).apply() }
     fun getBool(c: Context, key: String, def: Boolean): Boolean = sp(c).getBoolean(key, def)
     fun putBool(c: Context, key: String, v: Boolean) { sp(c).edit().putBoolean(key, v).apply() }
+    fun getLong(c: Context, key: String, def: Long): Long = sp(c).getLong(key, def)
+    fun putLong(c: Context, key: String, v: Long) { sp(c).edit().putLong(key, v).apply() }
+    fun stringSet(c: Context, key: String): Set<String> = HashSet(sp(c).getStringSet(key, emptySet()) ?: emptySet())
+    fun setStringSet(c: Context, key: String, v: Set<String>) { sp(c).edit().putStringSet(key, HashSet(v)).apply() }
+    fun editor(c: Context) = sp(c).edit()
+
+    // ---- Multi Targets Mode: an open-ended list of click points (see MultiClicker.kt), separate from the two
+    // fixed Single Target Mode clickers above. "Session"/"running" mirror the clicker_session pattern so the
+    // floating bar and the tap loops come back by themselves if Android restarts the accessibility service.
+    fun multiSession(c: Context): Boolean {
+        val s = sp(c)
+        if (!s.getBoolean("multi_session", false)) return false
+        val fresh = System.currentTimeMillis() - s.getLong("multi_session_at", 0L) < SESSION_TTL_MS
+        return fresh && s.getInt("multi_session_boot", -1) == bootCount(c)
+    }
+    fun setMultiSession(c: Context, on: Boolean) {
+        sp(c).edit().putBoolean("multi_session", on)
+            .putLong("multi_session_at", if (on) System.currentTimeMillis() else 0L)
+            .putInt("multi_session_boot", if (on) bootCount(c) else -1).apply()
+    }
+    fun multiRunning(c: Context): Boolean = sp(c).getBoolean("multi_running", false)
+    fun setMultiRunning(c: Context, v: Boolean) { sp(c).edit().putBoolean("multi_running", v).apply() }
+    /** Last place the user dragged the floating bar to, so it reopens where they left it. -1 = not set yet. */
+    fun multiBarX(c: Context): Int = sp(c).getInt("multi_bar_x", -1)
+    fun multiBarY(c: Context): Int = sp(c).getInt("multi_bar_y", -1)
+    fun setMultiBarPos(c: Context, x: Int, y: Int) { sp(c).edit().putInt("multi_bar_x", x).putInt("multi_bar_y", y).apply() }
 
     // ---- clicker session: "the user wants the clicker controls on screen". Survives the process being killed, so the
     // controls come back by themselves when Android rebinds the accessibility service. Invalid after a reboot or 14 h.

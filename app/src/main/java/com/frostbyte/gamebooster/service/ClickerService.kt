@@ -108,6 +108,10 @@ class ClickerService : AccessibilityService() {
     /** The macro recorder/player ("Tiny Task"). Shares this service's overlays, shield and keep-alive. */
     val macro = MacroEngine(this)
 
+    /** Multi Targets Mode: an open-ended list of click points with their own floating bar. Shares this
+     *  service's overlays, shield and keep-alive, same as [macro]. */
+    val multi = MultiClickerEngine(this)
+
     private var controls: View? = null
     private var controlsLp: WindowManager.LayoutParams? = null
     private var btnPlay: TextView? = null
@@ -148,7 +152,8 @@ class ClickerService : AccessibilityService() {
     private fun restoreSession() {
         val clicker = Prefs.clickerSession(this)
         val macroOn = Prefs.macroSession(this)
-        if (!clicker && !macroOn) return
+        val multiOn = Prefs.multiSession(this)
+        if (!clicker && !macroOn && !multiOn) return
         // 1) Shield first: it is a single view and the most important thing to get back on screen quickly.
         //    AFK keeps the screen lit, so a lit screen proves nothing; the shield was armed on purpose.
         //    (A reboot is already ruled out by the session check; holding the pill 5 s still turns it off.)
@@ -161,8 +166,11 @@ class ClickerService : AccessibilityService() {
         }
         // 3) Macro bar, and the loop if it was running.
         if (macroOn) macro.restore()
+        // 4) Multi Targets Mode bar, markers and taps.
+        if (multiOn) multi.restore()
         bumpShield()   // the shield goes back on top of the controls it was covering before
-        toast("FrostByte restored your ${if (macroOn && !clicker) "Macro recorder" else "Auto Clicker"}")
+        val what = if (multiOn && !clicker && !macroOn) "Multi Targets" else if (macroOn && !clicker) "Macro recorder" else "Auto Clicker"
+        toast("FrostByte restored your $what")
     }
 
     /** Android 11+ remembers why our process last died. Saved so the Auto Clicker screen can show the real cause. */
@@ -194,7 +202,7 @@ class ClickerService : AccessibilityService() {
      *  processes (never a force-stop, never the app on screen) so Android frees RAM from them instead of from us. */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level < 10 || !(sessionOn || macro.barVisible) || !Prefs.boostFreeRam(this)) return   // 10 = RUNNING_LOW
+        if (level < 10 || !(sessionOn || macro.barVisible || multi.barVisible) || !Prefs.boostFreeRam(this)) return   // 10 = RUNNING_LOW
         val now = SystemClock.elapsedRealtime()
         if (now - lastTrimClear < 60_000L) return
         lastTrimClear = now
@@ -228,6 +236,7 @@ class ClickerService : AccessibilityService() {
     private fun teardown(forgetSession: Boolean) {
         if (!::wm.isInitialized) return
         macro.teardown(forgetSession)
+        multi.teardown(forgetSession)
         stopClickingInternal(persist = false)
         removeShield(persist = false)
         removeAllViews()
@@ -244,7 +253,7 @@ class ClickerService : AccessibilityService() {
     }
 
     private fun removeAllViews() {
-        if (!macro.barVisible) {
+        if (!macro.barVisible && !multi.barVisible) {
             watchdog?.cancel()
             watchdog = null
         }
@@ -320,9 +329,16 @@ class ClickerService : AccessibilityService() {
 
     internal fun removeShieldForMacro() = removeShield(persist = true)
 
-    /** Playing a macro and the Auto Clicker both tap the screen, so only one of them runs at a time. */
+    /** Only one of Single Target Mode, Multi Targets Mode and the Macro player taps the screen at a time. */
     internal fun stopClickerForMacro() {
         if (running) stopClicking()
+        multi.stopForOther()
+    }
+
+    /** Called by [multi] right before it starts its own tap loops. */
+    internal fun stopSingleClickerForOther() {
+        if (running) stopClicking()
+        if (macro.busy) macro.stopAll("Macro stopped")
     }
 
     /** Re-adds the shield on top of everything else, so controls added after it can never be pressed by a ghost touch. */
@@ -335,9 +351,9 @@ class ClickerService : AccessibilityService() {
         } catch (_: Exception) { }
     }
 
-    /** The keep-alive notification stays while either the clicker controls or the macro bar are on screen. */
+    /** The keep-alive notification stays while the clicker controls, the macro bar, or the multi bar are on screen. */
     internal fun maybeStopKeepAlive() {
-        if (!sessionOn && !macro.barVisible) stopKeepAlive()
+        if (!sessionOn && !macro.barVisible && !multi.barVisible) stopKeepAlive()
     }
 
     // ------------------------------------------------------------------ public API (called from the FrostByte app)
@@ -355,7 +371,7 @@ class ClickerService : AccessibilityService() {
     /** The user pressed \u2715 / Hide: stop everything AND forget the session so it doesn't come back by itself. */
     fun hideAll() {
         stopClickingInternal(persist = true)
-        if (!macro.barVisible) removeShield(persist = true)   // a shield the macro is using stays on
+        if (!macro.barVisible && !multi.barVisible) removeShield(persist = true)   // a shield another mode is using stays on
         sessionOn = false
         removeAllViews()
         maybeStopKeepAlive()
@@ -384,6 +400,7 @@ class ClickerService : AccessibilityService() {
     private fun startClicking(quiet: Boolean = false) {
         if (running) return
         if (macro.busy) macro.stopAll("Macro stopped")
+        multi.stopForOther()
         if (Prefs.fishMode(this)) { startFishing(quiet); return }
         val active = ClickerStore.all(this).filter { it.enabled && it.placed }
         if (active.isEmpty()) {
@@ -928,7 +945,8 @@ class ClickerService : AccessibilityService() {
     private fun heal() {
         if (!::wm.isInitialized) return
         macro.heal()
-        if (!sessionOn && !macro.barVisible) return
+        multi.heal()
+        if (!sessionOn && !macro.barVisible && !multi.barVisible) return
 
         if (sessionOn) {
             val c = controls
