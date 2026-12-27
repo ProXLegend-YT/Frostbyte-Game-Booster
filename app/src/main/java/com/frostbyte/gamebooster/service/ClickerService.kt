@@ -101,9 +101,6 @@ class ClickerService : AccessibilityService() {
         private const val HOLE_LEAD_MS = 60L
         private const val HOLE_TAIL_MS = 30L
 
-        /** While the shield is on, a marker needs this brief deliberate hold before it can be dragged,
-         *  so a stray ghost tap can't move your button positions. */
-        private const val MARKER_DRAG_HOLD_MS = 350L
     }
 
     internal val main = Handler(Looper.getMainLooper())
@@ -386,11 +383,11 @@ class ClickerService : AccessibilityService() {
         }
     }
 
-    /** Keeps the control bar and numbered markers reachable while the shield is on. Buttons, the drag handle
-     *  and markers all require a brief deliberate hold when shielded, so stray ghost touches can't press ▶
-     *  or move your positions. Everything else on screen stays fully shielded. */
+    /** While you're setting up (loop stopped, editing markers), the control bar and numbered markers stay
+     *  above the shield so they respond to normal taps and drags. Once the loop starts, [bumpShield] puts
+     *  the shield back on top of them so ghost touches can't stop or disturb an active session. */
     private fun raiseSetupOverlays() {
-        if (!hasShield()) return
+        if (!hasShield() || running) return
         controls?.let { c ->
             val lp = c.layoutParams ?: return@let
             try {
@@ -398,14 +395,13 @@ class ClickerService : AccessibilityService() {
                 wm.addView(c, lp)
             } catch (_: Exception) { }
         }
-        if (!running && editing) {
-            markers.values.forEach { v ->
-                val lp = v.layoutParams ?: return@forEach
-                try {
-                    wm.removeView(v)
-                    wm.addView(v, lp)
-                } catch (_: Exception) { }
-            }
+        if (!editing) return
+        markers.values.forEach { v ->
+            val lp = v.layoutParams ?: return@forEach
+            try {
+                wm.removeView(v)
+                wm.addView(v, lp)
+            } catch (_: Exception) { }
         }
     }
 
@@ -561,6 +557,7 @@ class ClickerService : AccessibilityService() {
         editing = false
         holdWake()
         applyMarkerMode()
+        bumpShield()   // lock the controls behind the shield while the loop is tapping
         registerNetwork()
         active.filter { it.mode == ClickTarget.MODE_REPEAT }.forEach { t ->
             jobs += scope.launch {
@@ -599,6 +596,7 @@ class ClickerService : AccessibilityService() {
         editing = false
         holdWake()
         applyMarkerMode()
+        bumpShield()   // lock the controls behind the shield while the loop is tapping
         jobs += scope.launch {
             while (isActive) {
                 try {
@@ -734,6 +732,7 @@ class ClickerService : AccessibilityService() {
         unregisterNetwork()
         releaseWake()
         updatePlayButton()
+        raiseSetupOverlays()   // loop stopped: bring markers and buttons back above the shield
     }
 
     private fun onNetworkBack() {
@@ -840,17 +839,7 @@ class ClickerService : AccessibilityService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            var downAt = 0L
-            setOnTouchListener { _, e ->
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> downAt = SystemClock.elapsedRealtime()
-                    MotionEvent.ACTION_UP -> {
-                        // With the shield on, a brief hold guards every button against ghost taps.
-                        if (!hasShield() || SystemClock.elapsedRealtime() - downAt >= MARKER_DRAG_HOLD_MS) onClick()
-                    }
-                }
-                true
-            }
+            setOnClickListener { onClick() }
         }
         val size = LinearLayout.LayoutParams(dp(46), dp(46))
         val play = btn("\u25B6") { togglePlay() }
@@ -869,32 +858,16 @@ class ClickerService : AccessibilityService() {
             x = sw - dp(64)
             y = sh / 5
         }
-        val handle = TextView(this).apply {
-            text = "\u2725"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-        }
+        val handle = btn("\u2725") { }
         var offX = 0f
         var offY = 0f
-        var downAt = 0L
-        var canDrag = false
         handle.setOnTouchListener { _, e ->
-            val guarded = hasShield()
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    offX = e.rawX - lp.x
-                    offY = e.rawY - lp.y
-                    downAt = SystemClock.elapsedRealtime()
-                    canDrag = !guarded
-                }
+                MotionEvent.ACTION_DOWN -> { offX = e.rawX - lp.x; offY = e.rawY - lp.y }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!canDrag && SystemClock.elapsedRealtime() - downAt >= MARKER_DRAG_HOLD_MS) canDrag = true
-                    if (canDrag) {
-                        lp.x = (e.rawX - offX).toInt()
-                        lp.y = (e.rawY - offY).toInt()
-                        try { wm.updateViewLayout(box, lp) } catch (_: Exception) { }
-                    }
+                    lp.x = (e.rawX - offX).toInt()
+                    lp.y = (e.rawY - offY).toInt()
+                    try { wm.updateViewLayout(box, lp) } catch (_: Exception) { }
                 }
             }
             true
@@ -955,28 +928,16 @@ class ClickerService : AccessibilityService() {
         }
         var offX = 0f
         var offY = 0f
-        var downAt = 0L
-        var dragReady = false
         v.setOnTouchListener { view, e ->
             if (!editing) return@setOnTouchListener false
-            val guarded = hasShield()
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downAt = SystemClock.elapsedRealtime()
-                    dragReady = !guarded
-                    offX = e.rawX - lp.x
-                    offY = e.rawY - lp.y
-                }
+                MotionEvent.ACTION_DOWN -> { offX = e.rawX - lp.x; offY = e.rawY - lp.y }
                 MotionEvent.ACTION_MOVE -> {
-                    // While shielded, a brief deliberate hold unlocks dragging for this touch only.
-                    if (!dragReady && SystemClock.elapsedRealtime() - downAt >= MARKER_DRAG_HOLD_MS) dragReady = true
-                    if (dragReady) {
-                        lp.x = (e.rawX - offX).toInt()
-                        lp.y = (e.rawY - offY).toInt()
-                        try { wm.updateViewLayout(view, lp) } catch (_: Exception) { }
-                    }
+                    lp.x = (e.rawX - offX).toInt()
+                    lp.y = (e.rawY - offY).toInt()
+                    try { wm.updateViewLayout(view, lp) } catch (_: Exception) { }
                 }
-                MotionEvent.ACTION_UP -> if (dragReady) ClickerStore.setPos(this, t.index, lp.x + size / 2, lp.y + size / 2)
+                MotionEvent.ACTION_UP -> ClickerStore.setPos(this, t.index, lp.x + size / 2, lp.y + size / 2)
             }
             true
         }
@@ -1080,7 +1041,7 @@ class ClickerService : AccessibilityService() {
         Prefs.setClickerArmed(this, true)
         armWakeGuard()
         startWatchdog()
-        if (!quiet) toast("Touch shield on: ghost touches blocked except a tiny hole around each tap. Markers and buttons still work with a brief hold; hold the lock 5s to unlock fully.")
+        if (!quiet) toast("Touch shield on: ghost touches blocked except a tiny hole around each tap. Markers and buttons work while setting up; hold the lock 5s to unlock during a run.")
     }
 
     /** A small idle pulse so the pill reads as "alive" rather than a dead sticker. */

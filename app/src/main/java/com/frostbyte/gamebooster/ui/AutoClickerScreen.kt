@@ -134,7 +134,7 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                 Text(
                     "Tap Show controls, open your game, drag the numbered circles onto the buttons you want tapped, then press \u25B6. " +
                         "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except a tiny hole around " +
-                        "the button being pressed; markers and buttons still work with a brief hold \u2014 hold the lock pill 5s to unlock fully) \u00B7 \u2715 close.",
+                        "the button being pressed; markers and buttons work while setting up, and are locked behind the shield once the loop starts \u2014 hold the lock pill 5s to unlock) \u00B7 \u2715 close.",
                     color = Frost.Muted, fontSize = 12.sp,
                 )
                 Text(
