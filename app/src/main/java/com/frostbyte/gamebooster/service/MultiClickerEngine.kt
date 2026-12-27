@@ -392,20 +392,26 @@ class MultiClickerEngine(private val svc: ClickerService) {
         }
     }
 
-    /** One tap. If the ghost-touch shield is on, it opens a tiny hole for the tap, same as Single Target Mode. */
+    /** One tap. If the ghost-touch shield is on, it opens only a tiny hole around this target — the rest of
+     *  the screen stays protected, same as Single Target Mode. */
     private suspend fun tapAt(t: MultiTarget) {
         if (!t.placed) return
-        val shielded = svc.hasShield()
+        val dueAt = SystemClock.elapsedRealtime()
+        val hold = t.holdMs.toLong().coerceIn(1L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.id]
         marker?.alpha = 1f
+        var opened = false
         try {
-            if (shielded) { svc.setShieldTouchable(true); delay(60) }
-            var sent = false
+            if (svc.hasShield()) {
+                delay(maxOf(0L, dueAt - 60L - SystemClock.elapsedRealtime()))
+                opened = svc.openShieldHole(t.x, t.y)
+                delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
+            }
             for (attempt in 0..1) {
                 val done = CompletableDeferred<Unit>()
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
-                val stroke = GestureDescription.StrokeDescription(path, 0, t.holdMs.toLong().coerceAtLeast(1L))
-                sent = svc.dispatchGesture(
+                val stroke = GestureDescription.StrokeDescription(path, 0, hold)
+                val sent = svc.dispatchGesture(
                     GestureDescription.Builder().addStroke(stroke).build(),
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(Unit) }
@@ -413,12 +419,12 @@ class MultiClickerEngine(private val svc: ClickerService) {
                     },
                     null,
                 )
-                if (sent) { withTimeoutOrNull(1500) { done.await() }; break }
-                delay(150)
+                if (sent) { withTimeoutOrNull(hold + 250L) { done.await() }; break }
+                delay(40)
             }
-            if (shielded) delay(40)
+            delay(maxOf(0L, dueAt + hold + 30L - SystemClock.elapsedRealtime()))
         } finally {
-            if (shielded) svc.setShieldTouchable(false)
+            if (opened) svc.closeShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }

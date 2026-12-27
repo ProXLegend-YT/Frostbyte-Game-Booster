@@ -133,8 +133,8 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                 Text("Step 2: place and run", color = Frost.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Tap Show controls, open your game, drag the numbered circles onto the buttons you want tapped, then press \u25B6. " +
-                        "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches, and instantly re-locks the screen if a " +
-                        "ghost touch wakes it \u2014 hold the pill 5s to turn off) \u00B7 \u2715 close.",
+                        "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except a tiny hole around " +
+                        "the button being pressed, and instantly re-locks the screen if a ghost touch wakes it \u2014 hold the pill 5s to turn off) \u00B7 \u2715 close.",
                     color = Frost.Muted, fontSize = 12.sp,
                 )
                 Text(
@@ -357,7 +357,8 @@ private fun FishingCard() {
                     Text(
                         "Clicker 1 is your HOLD key (cast). Clicker 2 is your FAST-TAP key (reel). Turn both clickers on, drag " +
                             "marker 1 onto the cast button and marker 2 onto the reel button, then press \u25B6 on the bar. " +
-                            "It holds, waits, taps fast, pauses, and repeats until you press \u25A0.",
+                            "It holds, waits, taps fast, pauses, and repeats until you press \u25A0. The shield stays up over the " +
+                            "rest of the screen while it works, and timing changes apply from the next cast.",
                         color = Frost.Muted, fontSize = 11.sp,
                     )
                 }
