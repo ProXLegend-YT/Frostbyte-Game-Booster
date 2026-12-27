@@ -396,17 +396,13 @@ class MultiClickerEngine(private val svc: ClickerService) {
      *  the screen stays protected, same as Single Target Mode. */
     private suspend fun tapAt(t: MultiTarget) {
         if (!t.placed) return
-        val dueAt = SystemClock.elapsedRealtime()
         val hold = t.holdMs.toLong().coerceIn(1L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.id]
         marker?.alpha = 1f
-        var opened = false
         try {
-            if (svc.hasShield()) {
-                delay(maxOf(0L, dueAt - 60L - SystemClock.elapsedRealtime()))
-                opened = svc.openShieldHole(t.x, t.y)
-                delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
-            }
+            val moved = svc.setShieldHole(t.x, t.y)
+            val dueAt = SystemClock.elapsedRealtime() + if (moved) 120L else 0L
+            delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
             for (attempt in 0..1) {
                 val done = CompletableDeferred<Unit>()
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
@@ -422,9 +418,9 @@ class MultiClickerEngine(private val svc: ClickerService) {
                 if (sent) { withTimeoutOrNull(hold + 250L) { done.await() }; break }
                 delay(40)
             }
-            delay(maxOf(0L, dueAt + hold + 30L - SystemClock.elapsedRealtime()))
+            delay(maxOf(0L, dueAt + hold - SystemClock.elapsedRealtime()))
         } finally {
-            if (opened) svc.closeShieldHole()
+            svc.clearShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }

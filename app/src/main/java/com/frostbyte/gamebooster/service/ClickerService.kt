@@ -97,10 +97,10 @@ class ClickerService : AccessibilityService() {
          *  screen stays blocked the whole time — including during multi-second holds and long fast-tap bursts. */
         private const val HOLE_RADIUS_DP = 18
 
-        /** Open the pinhole just before a gesture, and close it right after it finishes. */
-        private const val HOLE_LEAD_MS = 60L
-        private const val HOLE_TAIL_MS = 30L
-
+        /** Give the four shield windows this long to finish relayout before a gesture is dispatched.
+         *  We pre-open the hole ahead of each phase (during the wait / pause) instead of rushing it at the
+         *  last 60 ms, so Roblox lag can't make the shield swallow a cast or reel tap. */
+        private const val HOLE_SETTLE_MS = 250L
     }
 
     internal val main = Handler(Looper.getMainLooper())
@@ -383,11 +383,10 @@ class ClickerService : AccessibilityService() {
         }
     }
 
-    /** While you're setting up (loop stopped, editing markers), the control bar and numbered markers stay
-     *  above the shield so they respond to normal taps and drags. Once the loop starts, [bumpShield] puts
-     *  the shield back on top of them so ghost touches can't stop or disturb an active session. */
+    /** Keeps the control bar and numbered markers above the shield at all times, so they work the first
+     *  time, the second time, and every time — while every other pixel stays blocked from ghost touches. */
     private fun raiseSetupOverlays() {
-        if (!hasShield() || running) return
+        if (!hasShield()) return
         controls?.let { c ->
             val lp = c.layoutParams ?: return@let
             try {
@@ -395,7 +394,6 @@ class ClickerService : AccessibilityService() {
                 wm.addView(c, lp)
             } catch (_: Exception) { }
         }
-        if (!editing) return
         markers.values.forEach { v ->
             val lp = v.layoutParams ?: return@forEach
             try {
@@ -405,31 +403,28 @@ class ClickerService : AccessibilityService() {
         }
     }
 
-    /** Opens a small hole in the shield around (x, y) so our own gesture reaches the game. Every other pixel
-     *  of the screen stays shielded. Repeated opens are reference-counted, so overlapping taps can't close
-     *  another tap's hole early. Returns true only if a shield was actually on. */
+    /** Moves the shield's tiny hole to (x, y), keeping it open. Returns true if the hole had to be
+     *  relaid out, so callers can allow [HOLE_SETTLE_MS] before dispatching a gesture. Only one tap loop
+     *  runs at a time, so a single hole position is enough. */
     @Synchronized
-    internal fun openShieldHole(x: Int, y: Int): Boolean {
+    internal fun setShieldHole(x: Int, y: Int): Boolean {
         if (shieldPieces == null) return false
-        holeUsers++
-        if (holeX != x || holeY != y) {
-            holeX = x
-            holeY = y
-            applyShieldLayout()
-        }
+        if (holeUsers > 0 && holeX == x && holeY == y) return false
+        holeUsers = 1
+        holeX = x
+        holeY = y
+        applyShieldLayout()
         return true
     }
 
-    /** Closes the pinhole (once all its users are done) and covers the screen again. */
+    /** Closes the pinhole and covers the screen again. */
     @Synchronized
-    internal fun closeShieldHole() {
+    internal fun clearShieldHole() {
         if (holeUsers == 0) return
-        holeUsers--
-        if (holeUsers == 0) {
-            holeX = -1
-            holeY = -1
-            applyShieldLayout()
-        }
+        holeUsers = 0
+        holeX = -1
+        holeY = -1
+        applyShieldLayout()
     }
 
     /** Legacy full pass-through used by macro swipes, whose touch moves across the screen. */
@@ -557,7 +552,6 @@ class ClickerService : AccessibilityService() {
         editing = false
         holdWake()
         applyMarkerMode()
-        bumpShield()   // lock the controls behind the shield while the loop is tapping
         registerNetwork()
         active.filter { it.mode == ClickTarget.MODE_REPEAT }.forEach { t ->
             jobs += scope.launch {
@@ -580,10 +574,10 @@ class ClickerService : AccessibilityService() {
 
     // ------------------------------------------------------------------ fishing loop (hold key + fast-tap key)
 
-    /** Clicker 1 is the HOLD key (cast), Clicker 2 is the FAST-TAP key (reel). The loop is: hold, wait, tap fast, pause, repeat.
-     *  Every phase is scheduled against a real-time deadline, so the times you set are the times you get even if a
-     *  gesture callback comes late. Positions and sliders are re-read at the start of each cycle so changes apply
-     *  on the very next cast. */
+    /** Clicker 1 is the HOLD key (cast), Clicker 2 is the FAST-TAP key (reel). The loop is: hold, wait, tap fast, pause, repeat
+     *  — the same "Hold to Cast → wait for a bite → Click Fast!" sequence used by Steal an Egg's Alien Biome and Lagoon.
+     *  Every phase is scheduled against a real-time deadline, and the shield's tiny hole is moved ahead of each phase
+     *  (during the wait / pause) so lag can never make the shield swallow a cast or reel tap. */
     private fun startFishing(quiet: Boolean) {
         val first = ClickerStore.get(this, 0)
         val second = ClickerStore.get(this, 1)
@@ -596,7 +590,6 @@ class ClickerService : AccessibilityService() {
         editing = false
         holdWake()
         applyMarkerMode()
-        bumpShield()   // lock the controls behind the shield while the loop is tapping
         jobs += scope.launch {
             while (isActive) {
                 try {
@@ -613,20 +606,34 @@ class ClickerService : AccessibilityService() {
                     val burstMs = Prefs.fishBurstMs(this@ClickerService).toLong().coerceAtLeast(100L)
                     val pauseMs = Prefs.fishPauseMs(this@ClickerService).toLong().coerceAtLeast(0L)
 
-                    val castAt = SystemClock.elapsedRealtime()
+                    // Point the pinhole at the cast button and let its relayout settle BEFORE holding.
+                    val holdMoved = setShieldHole(hold.x, hold.y)
+                    val castAt = SystemClock.elapsedRealtime() + if (holdMoved) HOLE_SETTLE_MS else 0L
                     holdAt(hold, holdMs, castAt)
+
                     // "Wait after letting go" is measured from the exact moment the cast key was released.
+                    // Move the hole to the reel button right away so it is settled long before the bite.
                     val reelAt = maxOf(castAt + holdMs, SystemClock.elapsedRealtime()) + waitMs
-                    delayUntil(reelAt)
-                    burstAt(tap, rate, burstMs, reelAt)
-                    val cycleEnd = maxOf(reelAt + burstMs, SystemClock.elapsedRealtime()) + pauseMs
-                    delayUntil(cycleEnd)
+                    val tapMoved = setShieldHole(tap.x, tap.y)
+                    val burstDue = maxOf(reelAt, SystemClock.elapsedRealtime() + if (tapMoved) HOLE_SETTLE_MS else 0L)
+                    delayUntil(burstDue)
+                    burstAt(tap, rate, burstMs, burstDue)
+
+                    clearShieldHole()
+                    val pauseEnd = maxOf(burstDue + burstMs, SystemClock.elapsedRealtime()) + pauseMs
+                    // Pre-open the hole on the cast button during the pause, so the next cast starts instantly.
+                    delayUntil(maxOf(pauseEnd - HOLE_SETTLE_MS, SystemClock.elapsedRealtime()))
+                    val preMoved = setShieldHole(hold.x, hold.y)
+                    delayUntil(if (preMoved) maxOf(pauseEnd, SystemClock.elapsedRealtime() + HOLE_SETTLE_MS) else pauseEnd)
                 } catch (e: CancellationException) {
+                    clearShieldHole()
                     throw e
                 } catch (_: Exception) {
+                    clearShieldHole()
                     delay(500)   // one bad round must never end the loop
                 }
             }
+            clearShieldHole()
         }
         updatePlayButton()
         if (!quiet) toast("Fishing loop ON: hold, wait, fast-tap, repeat")
@@ -639,32 +646,24 @@ class ClickerService : AccessibilityService() {
         if (left > 0) delay(left)
     }
 
-    /** Presses and holds one spot for exactly [ms], then lets go. Only a small hole around the button opens
-     *  in the shield; the rest of the screen stays protected for the entire hold. */
+    /** Presses and holds one spot for exactly [ms], then lets go. The shield's pinhole is already open here. */
     private suspend fun holdAt(t: ClickTarget, ms: Long, dueAt: Long) {
         val dur = ms.coerceIn(10L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.index]
         marker?.alpha = 1f
-        var opened = false
         try {
-            if (hasShield()) {
-                delayUntil(dueAt - HOLE_LEAD_MS)
-                opened = openShieldHole(t.x, t.y)
-                delayUntil(dueAt)
-            }
+            delayUntil(dueAt)
             val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
             val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, dur)).build()
             sendGesture(g, dur)
-            delayUntil(dueAt + dur + HOLE_TAIL_MS)
+            delayUntil(dueAt + dur)
         } finally {
-            if (opened) closeShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }
 
     /** Taps one spot [rate] times a second for [totalMs]. Batches are capped by both Android's stroke count
-     *  and max gesture duration (so slow tap rates never silently lose strokes), and every batch is scheduled
-     *  against [dueAt] so the fast-tap speed stays exact. */
+     *  and max gesture duration, and every batch is scheduled against [dueAt] so the fast-tap speed stays exact. */
     private suspend fun burstAt(t: ClickTarget, rate: Int, totalMs: Long, dueAt: Long) {
         val interval = 1000L / rate.coerceIn(1, 20)
         val tapMs = minOf(40L, maxOf(10L, interval - 8L))
@@ -674,13 +673,7 @@ class ClickerService : AccessibilityService() {
         val maxBatch = maxOf(1L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L))
         val marker = markers[t.index]
         marker?.alpha = 1f
-        var opened = false
         try {
-            if (hasShield()) {
-                delayUntil(dueAt - HOLE_LEAD_MS)
-                opened = openShieldHole(t.x, t.y)
-                delayUntil(dueAt)
-            }
             var i = 0L
             while (i < count) {
                 val batch = minOf(maxBatch, count - i).toInt()
@@ -695,9 +688,8 @@ class ClickerService : AccessibilityService() {
                 sendGesture(b.build(), span)
                 i += batch
             }
-            delayUntil(dueAt + (count - 1) * interval + tapMs + HOLE_TAIL_MS)
+            delayUntil(dueAt + (count - 1) * interval + tapMs)
         } finally {
-            if (opened) closeShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }
@@ -788,23 +780,19 @@ class ClickerService : AccessibilityService() {
      *  then closes it again — stray touches anywhere else on screen stay blocked. */
     private suspend fun tapAt(t: ClickTarget) {
         if (!t.placed) return
-        val dueAt = SystemClock.elapsedRealtime()
         val hold = t.holdMs.toLong().coerceIn(1L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.index]
         marker?.alpha = 1f
-        var opened = false
         try {
-            if (hasShield()) {
-                delayUntil(dueAt - HOLE_LEAD_MS)
-                opened = openShieldHole(t.x, t.y)
-                delayUntil(dueAt)
-            }
+            val moved = setShieldHole(t.x, t.y)
+            val dueAt = SystemClock.elapsedRealtime() + if (moved) HOLE_SETTLE_MS else 0L
+            delayUntil(dueAt)
             val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, hold)
             sendGesture(GestureDescription.Builder().addStroke(stroke).build(), hold)
-            delayUntil(dueAt + hold + HOLE_TAIL_MS)
+            delayUntil(dueAt + hold)
         } finally {
-            if (opened) closeShieldHole()
+            clearShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }
@@ -1041,7 +1029,7 @@ class ClickerService : AccessibilityService() {
         Prefs.setClickerArmed(this, true)
         armWakeGuard()
         startWatchdog()
-        if (!quiet) toast("Touch shield on: ghost touches blocked except a tiny hole around each tap. Markers and buttons work while setting up; hold the lock 5s to unlock during a run.")
+        if (!quiet) toast("Touch shield on: ghost touches blocked except a tiny hole around each tap. Markers and buttons stay usable; hold the lock 5s to turn the shield off.")
     }
 
     /** A small idle pulse so the pill reads as "alive" rather than a dead sticker. */
