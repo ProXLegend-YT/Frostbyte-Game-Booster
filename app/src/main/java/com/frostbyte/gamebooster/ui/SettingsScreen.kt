@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frostbyte.gamebooster.data.PanelPresets
 import com.frostbyte.gamebooster.data.Prefs
+import com.frostbyte.gamebooster.service.MusicService
 import com.frostbyte.gamebooster.ui.theme.Frost
 
 @Composable
@@ -57,6 +58,7 @@ fun SettingsScreen() {
     var cards by remember { mutableStateOf(Prefs.panelCards(context)) }
     var shortcuts by remember { mutableStateOf(Prefs.shortcuts(context)) }
     var amoled by remember { mutableStateOf(Prefs.amoled(context)) }
+    var musicOn by remember { mutableStateOf(Prefs.musicEnabled(context)) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -133,6 +135,21 @@ fun SettingsScreen() {
                         shortcuts = if (on) shortcuts + id else shortcuts - id
                         Prefs.setShortcuts(context, shortcuts); Prefs.setPreset(context, "custom"); preset = "custom"
                     }
+                }
+            }
+        }
+
+        SectionTitle("Music")
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                SwitchRow(
+                    "My Ordinary Life (loop)",
+                    "The Living Tombstone \u00B7 plays on repeat while enabled, including inside games. You can also stop it from the notification.",
+                    musicOn,
+                ) { on ->
+                    musicOn = on
+                    Prefs.setMusicEnabled(context, on)
+                    if (on) MusicService.start(context) else MusicService.stop(context)
                 }
             }
         }

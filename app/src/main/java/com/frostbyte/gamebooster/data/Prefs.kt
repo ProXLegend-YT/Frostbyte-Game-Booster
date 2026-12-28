@@ -66,6 +66,10 @@ object Prefs {
     fun amoled(c: Context): Boolean = sp(c).getBoolean("amoled", false)
     fun setAmoled(c: Context, v: Boolean) { sp(c).edit().putBoolean("amoled", v).apply() }
 
+    // ---- looping background music ("My Ordinary Life" by The Living Tombstone) ----
+    fun musicEnabled(c: Context): Boolean = sp(c).getBoolean("music_enabled", false)
+    fun setMusicEnabled(c: Context, v: Boolean) { sp(c).edit().putBoolean("music_enabled", v).apply() }
+
     // ---- AFK mode ----
     fun afkTouchLock(c: Context): Boolean = sp(c).getBoolean("afk_lock", false)
     fun setAfkTouchLock(c: Context, v: Boolean) { sp(c).edit().putBoolean("afk_lock", v).apply() }

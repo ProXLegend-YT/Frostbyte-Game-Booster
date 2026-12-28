@@ -392,17 +392,20 @@ class MultiClickerEngine(private val svc: ClickerService) {
         }
     }
 
-    /** One tap. If the ghost-touch shield is on, it opens only a tiny hole around this target — the rest of
-     *  the screen stays protected, same as Single Target Mode. */
+    /** One tap. If the ghost-touch shield is on, it briefly opens for the stroke, same as Single Target Mode. */
     private suspend fun tapAt(t: MultiTarget) {
         if (!t.placed) return
         val hold = t.holdMs.toLong().coerceIn(1L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.id]
         marker?.alpha = 1f
+        val shielded = svc.hasShield()
+        val dueAt = SystemClock.elapsedRealtime() + if (shielded) 150L else 0L
         try {
-            val moved = svc.setShieldHole(t.x, t.y)
-            val dueAt = SystemClock.elapsedRealtime() + if (moved) 120L else 0L
-            delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
+            if (shielded) {
+                delay(maxOf(0L, dueAt - 150L - SystemClock.elapsedRealtime()))
+                svc.setShieldTouchable(true)
+                delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
+            }
             for (attempt in 0..1) {
                 val done = CompletableDeferred<Unit>()
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
@@ -420,7 +423,7 @@ class MultiClickerEngine(private val svc: ClickerService) {
             }
             delay(maxOf(0L, dueAt + hold - SystemClock.elapsedRealtime()))
         } finally {
-            svc.clearShieldHole()
+            if (shielded) svc.setShieldTouchable(false)
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }
