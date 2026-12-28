@@ -526,7 +526,8 @@ class ClickerService : AccessibilityService() {
                     val reelAt = maxOf(castAt + holdMs, SystemClock.elapsedRealtime()) + waitMs
                     val burstDue = reelAt + lead
                     burstAt(tap, rate, burstMs, burstDue)
-                    val cycleEnd = maxOf(burstDue + burstMs, SystemClock.elapsedRealtime()) + pauseMs
+                    dismissCatchPopup()
+                    val cycleEnd = SystemClock.elapsedRealtime() + pauseMs
                     delayUntil(cycleEnd)
                 } catch (e: CancellationException) {
                     setShieldTouchable(false)
@@ -610,6 +611,34 @@ class ClickerService : AccessibilityService() {
             } finally {
                 marker?.alpha = if (editing) 0.9f else 0.5f
             }
+        }
+    }
+
+    /** After reeling, Steal an Egg shows a catch/reward popup. Tapping its Collect/Continue area dismisses
+     *  it so the next Hold-to-Cast reaches the game instead of the popup. */
+    private suspend fun dismissCatchPopup() {
+        if (!Prefs.fishDismiss(this)) return
+        val (sw, sh) = screenSize()
+        val x = (sw * Prefs.fishDismissX(this) / 100f).toInt().coerceIn(0, sw - 1)
+        val y = (sh * Prefs.fishDismissY(this) / 100f).toInt().coerceIn(0, sh - 1)
+        val taps = Prefs.fishDismissTaps(this).coerceIn(1, 3)
+        delay(400)   // let the catch animation / popup appear first
+        val firstTap = SystemClock.elapsedRealtime() + if (hasShield()) SHIELD_OPEN_LEAD_MS else 0L
+        val shielded = hasShield()
+        if (shielded) {
+            delayUntil(firstTap - SHIELD_OPEN_LEAD_MS)
+            setShieldTouchable(true)
+            delayUntil(firstTap)
+        }
+        try {
+            for (k in 0 until taps) {
+                delayUntil(firstTap + k * 300L)
+                val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+                val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 40L)).build()
+                sendGesture(g, 40L)
+            }
+        } finally {
+            if (shielded) setShieldTouchable(false)
         }
     }
 

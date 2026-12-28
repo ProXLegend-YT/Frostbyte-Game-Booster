@@ -198,4 +198,16 @@ object Prefs {
     /** Pause after the taps, before the next cast. */
     fun fishPauseMs(c: Context): Int = sp(c).getInt("fish_pause_ms", 2000)
     fun setFishPauseMs(c: Context, v: Int) { sp(c).edit().putInt("fish_pause_ms", v).apply() }
+
+    /** Steal an Egg shows a catch/reward popup after reeling; tapping it dismisses it so the next cast works. */
+    fun fishDismiss(c: Context): Boolean = sp(c).getBoolean("fish_dismiss", true)
+    fun setFishDismiss(c: Context, v: Boolean) { sp(c).edit().putBoolean("fish_dismiss", v).apply() }
+    /** Where to tap the catch popup, in percent of screen width / height (default: centre). */
+    fun fishDismissX(c: Context): Int = sp(c).getInt("fish_dismiss_x", 50)
+    fun setFishDismissX(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_x", v).apply() }
+    fun fishDismissY(c: Context): Int = sp(c).getInt("fish_dismiss_y", 50)
+    fun setFishDismissY(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_y", v).apply() }
+    /** How many taps to send at the popup (1-3). */
+    fun fishDismissTaps(c: Context): Int = sp(c).getInt("fish_dismiss_taps", 2)
+    fun setFishDismissTaps(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_taps", v).apply() }
 }

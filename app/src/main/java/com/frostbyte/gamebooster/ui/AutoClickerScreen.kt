@@ -348,6 +348,10 @@ private fun FishingCard() {
     var rate by remember { mutableFloatStateOf(Prefs.fishRate(context).toFloat()) }
     var burst by remember { mutableFloatStateOf(Prefs.fishBurstMs(context) / 1000f) }
     var pause by remember { mutableFloatStateOf(Prefs.fishPauseMs(context) / 1000f) }
+    var dismiss by remember { mutableStateOf(Prefs.fishDismiss(context)) }
+    var dismissX by remember { mutableFloatStateOf(Prefs.fishDismissX(context).toFloat()) }
+    var dismissY by remember { mutableFloatStateOf(Prefs.fishDismissY(context).toFloat()) }
+    var dismissTaps by remember { mutableFloatStateOf(Prefs.fishDismissTaps(context).toFloat()) }
 
     GlassCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -383,6 +387,31 @@ private fun FishingCard() {
                 }
                 FishSlider("Pause before the next cast", "%.0f s".format(pause), pause, 0f..20f, 19) {
                     pause = it; Prefs.setFishPauseMs(context, (it * 1000).toInt())
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tap away the catch popup", color = Frost.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Steal an Egg shows a catch screen after reeling. Tapping it clears the popup so the next cast fires.",
+                            color = Frost.Muted, fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = dismiss,
+                        onCheckedChange = { dismiss = it; Prefs.setFishDismiss(context, it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
+                    )
+                }
+                if (dismiss) {
+                    FishSlider("Popup tap X (left to right)", "${dismissX.toInt()}%", dismissX, 10f..90f, 16) {
+                        dismissX = it; Prefs.setFishDismissX(context, it.toInt())
+                    }
+                    FishSlider("Popup tap Y (top to bottom)", "${dismissY.toInt()}%", dismissY, 10f..90f, 16) {
+                        dismissY = it; Prefs.setFishDismissY(context, it.toInt())
+                    }
+                    FishSlider("Taps to dismiss", "${dismissTaps.toInt()}", dismissTaps, 1f..3f, 1) {
+                        dismissTaps = it; Prefs.setFishDismissTaps(context, it.toInt())
+                    }
                 }
                 Text(
                     "Tip: tune the hold time by watching the charge meter on your first casts. Games may not allow automation: use it at your own risk.",
