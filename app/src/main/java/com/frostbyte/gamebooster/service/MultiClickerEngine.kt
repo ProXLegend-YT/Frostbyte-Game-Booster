@@ -399,13 +399,9 @@ class MultiClickerEngine(private val svc: ClickerService) {
         val marker = markers[t.id]
         marker?.alpha = 1f
         val shielded = svc.hasShield()
-        val dueAt = SystemClock.elapsedRealtime() + if (shielded) 150L else 0L
         try {
-            if (shielded) {
-                delay(maxOf(0L, dueAt - 150L - SystemClock.elapsedRealtime()))
-                svc.setShieldTouchable(true)
-                delay(maxOf(0L, dueAt - SystemClock.elapsedRealtime()))
-            }
+            if (shielded) svc.openShieldHole(t.x, t.y)
+            val dueAt = SystemClock.elapsedRealtime()
             for (attempt in 0..1) {
                 val done = CompletableDeferred<Unit>()
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
@@ -423,7 +419,7 @@ class MultiClickerEngine(private val svc: ClickerService) {
             }
             delay(maxOf(0L, dueAt + hold - SystemClock.elapsedRealtime()))
         } finally {
-            if (shielded) svc.setShieldTouchable(false)
+            if (shielded) svc.closeShieldHole()
             marker?.alpha = if (editing) 0.9f else 0.5f
         }
     }

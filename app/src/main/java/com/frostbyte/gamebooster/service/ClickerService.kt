@@ -30,6 +30,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
@@ -53,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -93,9 +95,13 @@ class ClickerService : AccessibilityService() {
         /** Minimum time between wake-guard re-locks, so a ghost touch storm can't hammer the system. */
         private const val GUARD_DEBOUNCE_MS = 300L
 
-        /** Lead time to open the shield's touch window before a gesture. A single window flag update is
-         *  atomic (unlike resizing four windows), so 200 ms is plenty even when Roblox is lagging. */
-        private const val SHIELD_OPEN_LEAD_MS = 200L
+        /** Radius of the small hole the shield opens around the button being pressed (dp). Every other
+         *  pixel stays shielded, even during a long cast hold or a fast-tap burst. */
+        private const val HOLE_RADIUS_DP = 22
+
+        /** Before dispatching a gesture we wait until all four shield windows have actually been drawn
+         *  with the hole open, so lag can never make the shield swallow a tap. */
+        private const val SHIELD_DRAW_TIMEOUT_MS = 1200L
     }
 
     internal val main = Handler(Looper.getMainLooper())
@@ -122,11 +128,17 @@ class ClickerService : AccessibilityService() {
     private val markers = HashMap<Int, View>()
     private var editing = true
 
-    /** One full-screen touch-swallowing window. Controls and markers are raised above it so they always
-     *  work; during our own gestures it briefly becomes FLAG_NOT_TOUCHABLE so the taps reach the game. */
-    private var shield: FrameLayout? = null
+    /** Four touch-swallowing windows tile the screen. While a gesture is due they resize to leave a small
+     *  hole around the pressed button, so ghost touches everywhere else stay blocked. Controls and markers
+     *  are raised above them at all times. */
+    private var shieldPieces: List<View>? = null
+    private var shieldPieceLps: List<WindowManager.LayoutParams>? = null
     private var shieldPill: TextView? = null
     private var shieldPillLp: WindowManager.LayoutParams? = null
+    private var holeOpen = false
+    private var holeX = -1
+    private var holeY = -1
+    private var fullPass = false   // legacy full pass-through for macro swipes
     private var holdAnimator: android.animation.ValueAnimator? = null
     private var idlePulse: android.animation.ObjectAnimator? = null
 
@@ -332,7 +344,7 @@ class ClickerService : AccessibilityService() {
 
     // ------------------------------------------------------------------ helpers shared with the macro recorder
 
-    internal fun hasShield(): Boolean = shield != null
+    internal fun hasShield(): Boolean = shieldPieces != null
 
     internal fun removeShieldForMacro() = removeShield(persist = true)
 
@@ -348,16 +360,18 @@ class ClickerService : AccessibilityService() {
         if (macro.busy) macro.stopAll("Macro stopped")
     }
 
-    /** Re-adds the shield and unlock pill above other overlays, then lifts the controls and markers back
-     *  above the shield so they stay usable. */
+    /** Re-adds the shield pieces and unlock pill above other overlays, then lifts the controls and markers
+     *  back above the shield so they stay usable. */
     internal fun bumpShield() {
-        val sh = shield ?: return
+        val pieces = shieldPieces ?: return
         synchronized(this) {
-            val lp = sh.layoutParams ?: return@synchronized
-            try {
-                wm.removeView(sh)
-                wm.addView(sh, lp)
-            } catch (_: Exception) { }
+            pieces.forEachIndexed { i, v ->
+                val lp = shieldPieceLps?.get(i) ?: return@forEachIndexed
+                try {
+                    wm.removeView(v)
+                    wm.addView(v, lp)
+                } catch (_: Exception) { }
+            }
             raiseSetupOverlays()
             shieldPill?.let { p ->
                 shieldPillLp?.let { pillLp ->
@@ -390,15 +404,118 @@ class ClickerService : AccessibilityService() {
         }
     }
 
-    /** Briefly lets our own accessibility gestures through the shield. One atomic flag update on one window
-     *  (instead of resizing four windows), so lag can't cause a half-applied hole to swallow a gesture. */
+    /** Opens a small hole in the shield around (x, y) and waits until Android has drawn all four pieces
+     *  with the hole before returning. The rest of the screen never stops blocking ghost touches. */
+    internal suspend fun openShieldHole(x: Int, y: Int) {
+        if (!hasShield()) return
+        if (holeOpen && holeX == x && holeY == y && !fullPass) return   // already positioned, no relayout
+        val awaitDraw = registerShieldDrawWait()
+        synchronized(this) {
+            holeOpen = true
+            holeX = x
+            holeY = y
+            layoutShield()
+        }
+        awaitDraw()
+    }
+
+    /** Closes the pinhole so the whole screen is shielded again. */
+    @Synchronized
+    internal fun closeShieldHole() {
+        if (!hasShield()) return
+        if (!holeOpen) return
+        holeOpen = false
+        holeX = -1
+        holeY = -1
+        layoutShield()
+    }
+
+    /** Legacy full pass-through used by macro swipes, whose touch moves across the screen. */
     @Synchronized
     internal fun setShieldTouchable(passThrough: Boolean) {
-        val sh = shield ?: return
-        val lp = sh.layoutParams as? WindowManager.LayoutParams ?: return
-        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        lp.flags = if (passThrough) lp.flags or flag else lp.flags and flag.inv()
-        try { wm.updateViewLayout(sh, lp) } catch (_: Exception) { }
+        fullPass = passThrough
+        if (hasShield()) layoutShield()
+    }
+
+    /** Registers a pre-draw listener on each shield piece BEFORE we change its layout, so we can wait for
+     *  the window manager to actually apply the new hole geometry before dispatching a gesture. */
+    private fun registerShieldDrawWait(): suspend () -> Unit {
+        val pieces = shieldPieces ?: return { }
+        val done = CompletableDeferred<Unit>()
+        var pending = pieces.size
+        val listeners = ArrayList<ViewTreeObserver.OnPreDrawListener>()
+        fun finish() {
+            listeners.forEachIndexed { i, l ->
+                try { pieces[i].viewTreeObserver.removeOnPreDrawListener(l) } catch (_: Exception) { }
+            }
+            done.complete(Unit)
+        }
+        pieces.forEachIndexed { i, v ->
+            val l = ViewTreeObserver.OnPreDrawListener {
+                pending--
+                if (pending <= 0) finish()
+                true
+            }
+            listeners += l
+            v.viewTreeObserver.addOnPreDrawListener(l)
+        }
+        return { withTimeoutOrNull(SHIELD_DRAW_TIMEOUT_MS) { done.await() } }
+    }
+
+    /** Tiles the four shield windows: four quadrants when idle, four strips around the small hole while a
+     *  gesture is due, or fully pass-through while a macro swipe is playing. */
+    @Synchronized
+    private fun layoutShield() {
+        val pieces = shieldPieces ?: return
+        val lps = shieldPieceLps ?: return
+        val (sw, sh) = screenSize()
+        val r = dp(HOLE_RADIUS_DP)
+        val passThrough: Boolean
+        val rects: Array<IntArray>
+        if (fullPass) {
+            passThrough = true
+            rects = arrayOf(
+                intArrayOf(0, 0, sw, sh),
+                intArrayOf(0, 0, 0, 0),
+                intArrayOf(0, 0, 0, 0),
+                intArrayOf(0, 0, 0, 0),
+            )
+        } else if (holeOpen && holeX >= 0 && holeY >= 0) {
+            passThrough = false
+            val x0 = (holeX - r).coerceIn(0, sw)
+            val x1 = (holeX + r).coerceIn(0, sw)
+            val y0 = (holeY - r).coerceIn(0, sh)
+            val y1 = (holeY + r).coerceIn(0, sh)
+            rects = arrayOf(
+                intArrayOf(0, 0, sw, y0),                 // above the hole
+                intArrayOf(0, y1, sw, sh - y1),           // below the hole
+                intArrayOf(0, y0, x0, y1 - y0),           // left of the hole
+                intArrayOf(x1, y0, sw - x1, y1 - y0),     // right of the hole
+            )
+        } else {
+            passThrough = false
+            val hx = sw / 2
+            val hy = sh / 2
+            rects = arrayOf(
+                intArrayOf(0, 0, hx, hy),
+                intArrayOf(hx, 0, sw - hx, hy),
+                intArrayOf(0, hy, hx, sh - hy),
+                intArrayOf(hx, hy, sw - hx, sh - hy),
+            )
+        }
+        rects.forEachIndexed { i, rc ->
+            val (left, top, width, height) = rc
+            val v = pieces[i]
+            val lp = lps[i]
+            val collapsed = width <= 0 || height <= 0
+            lp.width = if (collapsed) 1 else width
+            lp.height = if (collapsed) 1 else height
+            lp.x = if (collapsed) -10000 else left
+            lp.y = if (collapsed) -10000 else top
+            lp.flags = if (collapsed || passThrough) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            try { wm.updateViewLayout(v, lp) } catch (_: Exception) { }
+        }
     }
 
     /** The keep-alive notification stays while the clicker controls, the macro bar, or the multi bar are on screen. */
@@ -485,10 +602,10 @@ class ClickerService : AccessibilityService() {
 
     // ------------------------------------------------------------------ fishing loop (hold key + fast-tap key)
 
-    /** Clicker 1 is the HOLD key (cast), Clicker 2 is the FAST-TAP key (reel). The loop is: hold, wait, tap fast, pause, repeat
-     *  — the same "Hold to Cast → wait for a bite → Click Fast!" sequence used by Steal an Egg's Alien Biome and Lagoon.
-     *  Every phase is scheduled against a real-time deadline, and the shield briefly opens 200 ms before each
-     *  cast / reel burst so lag can't make it swallow a gesture. */
+    /** Clicker 1 is the HOLD key (cast), Clicker 2 is the FAST-TAP key (reel). The loop is: hold, wait, tap fast,
+     *  dismiss catch popup, pause, repeat — the "Hold to Cast → bite → Click Fast!" sequence in Steal an Egg's
+     *  Alien Biome and Lagoon. Every phase is scheduled against a real-time deadline; the shield opens only a
+     *  small hole around the button being pressed and waits for Android to draw it before dispatching. */
     private fun startFishing(quiet: Boolean) {
         val first = ClickerStore.get(this, 0)
         val second = ClickerStore.get(this, 1)
@@ -517,27 +634,22 @@ class ClickerService : AccessibilityService() {
                     val burstMs = Prefs.fishBurstMs(this@ClickerService).toLong().coerceAtLeast(100L)
                     val pauseMs = Prefs.fishPauseMs(this@ClickerService).toLong().coerceAtLeast(0L)
 
-                    // Open the shield's touch window 200 ms before the hold so the cast always lands.
-                    val lead = if (hasShield()) SHIELD_OPEN_LEAD_MS else 0L
-                    val castAt = SystemClock.elapsedRealtime() + lead
-                    holdAt(hold, holdMs, castAt)
-
+                    val castAt = holdAt(hold, holdMs)
                     // "Wait after letting go" is measured from the exact moment the cast key was released.
-                    val reelAt = maxOf(castAt + holdMs, SystemClock.elapsedRealtime()) + waitMs
-                    val burstDue = reelAt + lead
-                    burstAt(tap, rate, burstMs, burstDue)
+                    val reelAt = castAt + holdMs + waitMs
+                    delayUntil(reelAt)
+                    burstAt(tap, rate, burstMs)
                     dismissCatchPopup()
-                    val cycleEnd = SystemClock.elapsedRealtime() + pauseMs
-                    delayUntil(cycleEnd)
+                    delayUntil(SystemClock.elapsedRealtime() + pauseMs)
                 } catch (e: CancellationException) {
-                    setShieldTouchable(false)
+                    closeShieldHole()
                     throw e
                 } catch (_: Exception) {
-                    setShieldTouchable(false)
+                    closeShieldHole()
                     delay(500)   // one bad round must never end the loop
                 }
             }
-            setShieldTouchable(false)
+            closeShieldHole()
         }
         updatePlayButton()
         if (!quiet) toast("Fishing loop ON: hold, wait, fast-tap, repeat")
@@ -550,39 +662,38 @@ class ClickerService : AccessibilityService() {
         if (left > 0) delay(left)
     }
 
-    /** Opens the shield's touch window [SHIELD_OPEN_LEAD_MS] before [dueAt] so Android has finished the
-     *  layout update when the gesture goes out, then always closes it afterwards, even if cancelled. */
-    private suspend fun withShieldPass(dueAt: Long, block: suspend () -> Unit) {
+    /** Opens a small hole in the shield at (x, y), waits until Android has drawn it, runs [block]
+     *  (which receives the exact gesture start time), then always closes the hole. */
+    private suspend fun withShieldHole(x: Int, y: Int, block: suspend (Long) -> Unit) {
         val shielded = hasShield()
-        if (shielded) {
-            delayUntil(dueAt - SHIELD_OPEN_LEAD_MS)
-            setShieldTouchable(true)
-            delayUntil(dueAt)
-        }
-        try { block() }
-        finally { if (shielded) setShieldTouchable(false) }
+        if (shielded) openShieldHole(x, y)
+        try { block(SystemClock.elapsedRealtime()) }
+        finally { if (shielded) closeShieldHole() }
     }
 
-    /** Presses and holds one spot for exactly [ms], then lets go. */
-    private suspend fun holdAt(t: ClickTarget, ms: Long, dueAt: Long) {
+    /** Presses and holds one spot for exactly [ms], then lets go. Returns the time the hold started. */
+    private suspend fun holdAt(t: ClickTarget, ms: Long): Long {
         val dur = ms.coerceIn(10L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.index]
         marker?.alpha = 1f
-        withShieldPass(dueAt) {
+        var startAt = 0L
+        withShieldHole(t.x, t.y) { s ->
+            startAt = s
             try {
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
                 val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, dur)).build()
                 sendGesture(g, dur)
-                delayUntil(dueAt + dur)
+                delayUntil(startAt + dur)
             } finally {
                 marker?.alpha = if (editing) 0.9f else 0.5f
             }
         }
+        return startAt
     }
 
     /** Taps one spot [rate] times a second for [totalMs]. Batches are capped by both Android's stroke count
-     *  and max gesture duration, and every batch is scheduled against [dueAt] so the fast-tap speed stays exact. */
-    private suspend fun burstAt(t: ClickTarget, rate: Int, totalMs: Long, dueAt: Long) {
+     *  and max gesture duration, and every batch is scheduled against the phase start so the speed stays exact. */
+    private suspend fun burstAt(t: ClickTarget, rate: Int, totalMs: Long) {
         val interval = 1000L / rate.coerceIn(1, 20)
         val tapMs = minOf(40L, maxOf(10L, interval - 8L))
         val count = maxOf(1L, totalMs / interval)
@@ -591,7 +702,7 @@ class ClickerService : AccessibilityService() {
         val maxBatch = maxOf(1L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L))
         val marker = markers[t.index]
         marker?.alpha = 1f
-        withShieldPass(dueAt) {
+        withShieldHole(t.x, t.y) { startAt ->
             try {
                 var i = 0L
                 while (i < count) {
@@ -601,13 +712,13 @@ class ClickerService : AccessibilityService() {
                         val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
                         b.addStroke(GestureDescription.StrokeDescription(path, k * interval, tapMs))
                     }
-                    val batchDue = dueAt + i * interval
+                    val batchDue = startAt + i * interval
                     val span = (batch.toLong() - 1) * interval + tapMs
                     delayUntil(batchDue)
                     sendGesture(b.build(), span)
                     i += batch
                 }
-                delayUntil(dueAt + (count - 1) * interval + tapMs)
+                delayUntil(startAt + (count - 1) * interval + tapMs)
             } finally {
                 marker?.alpha = if (editing) 0.9f else 0.5f
             }
@@ -623,22 +734,13 @@ class ClickerService : AccessibilityService() {
         val y = (sh * Prefs.fishDismissY(this) / 100f).toInt().coerceIn(0, sh - 1)
         val taps = Prefs.fishDismissTaps(this).coerceIn(1, 3)
         delay(400)   // let the catch animation / popup appear first
-        val firstTap = SystemClock.elapsedRealtime() + if (hasShield()) SHIELD_OPEN_LEAD_MS else 0L
-        val shielded = hasShield()
-        if (shielded) {
-            delayUntil(firstTap - SHIELD_OPEN_LEAD_MS)
-            setShieldTouchable(true)
-            delayUntil(firstTap)
-        }
-        try {
+        withShieldHole(x, y) { startAt ->
             for (k in 0 until taps) {
-                delayUntil(firstTap + k * 300L)
+                delayUntil(startAt + k * 300L)
                 val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
                 val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 40L)).build()
                 sendGesture(g, 40L)
             }
-        } finally {
-            if (shielded) setShieldTouchable(false)
         }
     }
 
@@ -730,13 +832,12 @@ class ClickerService : AccessibilityService() {
         val hold = t.holdMs.toLong().coerceIn(1L, GestureDescription.getMaxGestureDuration())
         val marker = markers[t.index]
         marker?.alpha = 1f
-        val dueAt = SystemClock.elapsedRealtime() + if (hasShield()) SHIELD_OPEN_LEAD_MS else 0L
-        withShieldPass(dueAt) {
+        withShieldHole(t.x, t.y) { startAt ->
             try {
                 val path = Path().apply { moveTo(t.x.toFloat(), t.y.toFloat()) }
                 val stroke = GestureDescription.StrokeDescription(path, 0, hold)
                 sendGesture(GestureDescription.Builder().addStroke(stroke).build(), hold)
-                delayUntil(dueAt + hold)
+                delayUntil(startAt + hold)
             } finally {
                 marker?.alpha = if (editing) 0.9f else 0.5f
             }
@@ -900,22 +1001,39 @@ class ClickerService : AccessibilityService() {
     }
 
     private fun addShield(quiet: Boolean = false) {
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.argb(1, 0, 0, 0))   // effectively invisible, but still blocks touches
-            setOnTouchListener { _, _ -> true }   // swallow ghost touches
+        val pieces = ArrayList<View>(4)
+        val lps = ArrayList<WindowManager.LayoutParams>(4)
+        for (i in 0 until 4) {
+            val v = FrameLayout(this).apply {
+                setBackgroundColor(Color.argb(1, 0, 0, 0))   // effectively invisible, but still blocks touches
+                setOnTouchListener { _, _ -> true }   // swallow ghost touches
+            }
+            val lp = WindowManager.LayoutParams(
+                1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, overlayFlags(), PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = -10000
+                y = -10000
+                flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            try {
+                wm.addView(v, lp)
+                pieces += v
+                lps += lp
+            } catch (_: Exception) {
+                pieces.forEach { try { wm.removeView(it) } catch (_: Exception) { } }
+                if (!quiet) toast("Couldn't start the shield")
+                return
+            }
         }
-        val lp = WindowManager.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, overlayFlags(), PixelFormat.TRANSLUCENT,
-        )
-        try {
-            wm.addView(root, lp)
-            shield = root
-            raiseSetupOverlays()
-        } catch (_: Exception) {
-            if (!quiet) toast("Couldn't start the shield")
-            return
-        }
+        shieldPieces = pieces
+        shieldPieceLps = lps
+        holeOpen = false
+        holeX = -1
+        holeY = -1
+        fullPass = false
+        layoutShield()
+        raiseSetupOverlays()
 
         val ring = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -956,7 +1074,7 @@ class ClickerService : AccessibilityService() {
         Prefs.setClickerArmed(this, true)
         armWakeGuard()
         startWatchdog()
-        if (!quiet) toast("Touch shield on: ghost touches blocked. Markers and buttons stay usable; hold the lock 5s to turn it off.")
+        if (!quiet) toast("Touch shield on: only a small hole opens around each button you press. Markers and buttons stay usable; hold the lock 5s to turn it off.")
     }
 
     /** A small idle pulse so the pill reads as "alive" rather than a dead sticker. */
@@ -1017,11 +1135,16 @@ class ClickerService : AccessibilityService() {
             idlePulse = null
             disarmWakeGuard()
             if (persist) Prefs.setClickerArmed(this, false)
-            shield?.let { try { wm.removeView(it) } catch (_: Exception) { } }
-            shield = null
+            shieldPieces?.forEach { try { wm.removeView(it) } catch (_: Exception) { } }
+            shieldPieces = null
+            shieldPieceLps = null
             shieldPill?.let { try { wm.removeView(it) } catch (_: Exception) { } }
             shieldPill = null
             shieldPillLp = null
+            holeOpen = false
+            holeX = -1
+            holeY = -1
+            fullPass = false
             shieldRetries = 0
         }
     }
@@ -1097,7 +1220,8 @@ class ClickerService : AccessibilityService() {
         }
 
         if (Prefs.clickerArmed(this)) {
-            val intact = shield?.isAttachedToWindow == true && shieldPill?.isAttachedToWindow != false
+            val intact = shieldPieces?.all { it.isAttachedToWindow } == true &&
+                shieldPieceLps?.size == 4 && shieldPill?.isAttachedToWindow != false
             if (!intact) {
                 if (shieldRetries < 3) { shieldRetries++; removeShield(persist = false); addShield(quiet = true) }
             } else {
