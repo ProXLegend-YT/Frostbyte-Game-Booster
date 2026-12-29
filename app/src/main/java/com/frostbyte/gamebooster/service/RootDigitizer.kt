@@ -71,7 +71,7 @@ object RootDigitizer {
     /** Restores asynchronously so UI / service teardown never blocks on `su`. */
     fun restoreAsync(c: Context) {
         Thread {
-            if (disabled || !RootGuardArmed.get(c)) restore()
+            if (disabled || RootGuardArmed.get(c)) restore()
         }.start()
     }
 

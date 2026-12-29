@@ -277,7 +277,7 @@ class ClickerService : AccessibilityService() {
                 }
                 return true   // consume so the volume doesn't change while shielded
             }
-            KeyEvent.ACTION_UP, KeyEvent.ACTION_CANCEL -> {
+            KeyEvent.ACTION_UP -> {
                 volDownAt = 0L
                 volHoldJob?.cancel()
                 volHoldJob = null
