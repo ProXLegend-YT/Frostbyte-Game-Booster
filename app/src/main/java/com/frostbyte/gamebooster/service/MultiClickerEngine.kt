@@ -400,7 +400,10 @@ class MultiClickerEngine(private val svc: ClickerService) {
         marker?.alpha = 1f
         val shielded = svc.hasShield()
         try {
-            if (shielded) svc.openShieldHole(t.x, t.y)
+            if (shielded) {
+                svc.openShieldHole(t.x, t.y)
+                delay(120)
+            }
             val dueAt = SystemClock.elapsedRealtime()
             for (attempt in 0..1) {
                 val done = CompletableDeferred<Unit>()

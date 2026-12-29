@@ -133,7 +133,7 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                 Text("Step 2: place and run", color = Frost.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Tap Show controls, open your game, drag the numbered circles onto the buttons you want tapped, then press \u25B6. " +
-                        "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except a small hole " +
+                        "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except the one tile " +
                         "around the button being pressed; markers and buttons stay usable \u2014 hold the lock pill 5s to turn it off) \u00B7 \u2715 close.",
                     color = Frost.Muted, fontSize = 12.sp,
                 )
