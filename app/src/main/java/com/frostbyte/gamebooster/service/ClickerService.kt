@@ -94,13 +94,17 @@ class ClickerService : AccessibilityService() {
         private const val GUARD_DEBOUNCE_MS = 300L
 
         /** The shield is a fixed grid of touch-blocking tiles. Opening a hole never resizes a window —
-         *  it only flips FLAG_NOT_TOUCHABLE on the one tile over the button being pressed, so gestures
-         *  can't be swallowed by an incomplete relayout. 4x4 = only 1/16 of the screen is ever exposed. */
-        private const val SHIELD_COLS = 4
-        private const val SHIELD_ROWS = 4
+         *  it only flips FLAG_NOT_TOUCHABLE on the one tile over the button being pressed. 6x6 means
+         *  only ~2.8% of the screen is ever open, even during a long hold or fast-tap burst. */
+        private const val SHIELD_COLS = 6
+        private const val SHIELD_ROWS = 6
 
         /** Settle time after flipping a tile's flag before sending a gesture. */
         private const val SHIELD_OPEN_LEAD_MS = 180L
+
+        /** While the shield is on, control buttons and markers require this deliberate hold before they
+         *  respond, so random ghost taps can't press ▶, move markers, or turn the shield off. */
+        private const val CONTROL_HOLD_MS = 800L
     }
 
     internal val main = Handler(Looper.getMainLooper())
@@ -401,6 +405,23 @@ class ClickerService : AccessibilityService() {
         }
     }
 
+    /** While the shield is on, a control or marker only arms after a deliberate [CONTROL_HOLD_MS] hold.
+     *  Quick ghost taps are ignored; a slight scale-up shows when a real hold was accepted. */
+    private fun armControlAfterHold(v: View, onArmed: () -> Unit): Runnable {
+        val check = Runnable {
+            if (v.isAttachedToWindow) {
+                onArmed()
+                v.animate().scaleX(1.12f).scaleY(1.12f).setDuration(100).start()
+            }
+        }
+        v.postDelayed(check, CONTROL_HOLD_MS)
+        return check
+    }
+
+    private fun resetHoldCue(v: View) {
+        if (v.scaleX != 1f) v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+    }
+
     /** Opens a hole over the tile containing (x, y) by flipping just that tile's FLAG_NOT_TOUCHABLE.
      *  No window is resized, so Android can never swallow our gesture with a half-applied relayout. */
     @Synchronized
@@ -671,6 +692,7 @@ class ClickerService : AccessibilityService() {
         delay(400)   // let the catch animation / popup appear first
         withShieldHole(x, y) { startAt ->
             for (k in 0 until taps) {
+                if (!isActive || !running) return@withShieldHole
                 delayUntil(startAt + k * 300L)
                 val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
                 val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 40L)).build()
@@ -809,7 +831,29 @@ class ClickerService : AccessibilityService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setOnClickListener { onClick() }
+            var armed = false
+            var armCheck: Runnable? = null
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        armed = !hasShield()
+                        if (!armed) armCheck = armControlAfterHold(v) { armed = true }
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        armCheck?.let { v.removeCallbacks(it) }
+                        armCheck = null
+                        val ok = armed || !hasShield()
+                        resetHoldCue(v)
+                        if (ok) onClick()
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        armCheck?.let { v.removeCallbacks(it) }
+                        armCheck = null
+                        resetHoldCue(v)
+                    }
+                }
+                true
+            }
         }
         val size = LinearLayout.LayoutParams(dp(46), dp(46))
         val play = btn("\u25B6") { togglePlay() }
@@ -831,13 +875,28 @@ class ClickerService : AccessibilityService() {
         val handle = btn("\u2725") { }
         var offX = 0f
         var offY = 0f
-        handle.setOnTouchListener { _, e ->
+        var armed = false
+        var armCheck: Runnable? = null
+        handle.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { offX = e.rawX - lp.x; offY = e.rawY - lp.y }
+                MotionEvent.ACTION_DOWN -> {
+                    offX = e.rawX - lp.x
+                    offY = e.rawY - lp.y
+                    armed = !hasShield()
+                    if (!armed) armCheck = armControlAfterHold(v) { armed = true }
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = (e.rawX - offX).toInt()
-                    lp.y = (e.rawY - offY).toInt()
-                    try { wm.updateViewLayout(box, lp) } catch (_: Exception) { }
+                    if (!armed && !hasShield()) armed = true
+                    if (armed) {
+                        lp.x = (e.rawX - offX).toInt()
+                        lp.y = (e.rawY - offY).toInt()
+                        try { wm.updateViewLayout(box, lp) } catch (_: Exception) { }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    armCheck?.let { v.removeCallbacks(it) }
+                    armCheck = null
+                    resetHoldCue(v)
                 }
             }
             true
@@ -853,7 +912,14 @@ class ClickerService : AccessibilityService() {
     }
 
     private fun togglePlay() {
-        if (running) stopClicking() else startClicking()
+        if (running) {
+            stopClicking()
+            // With a faulty display, a ghost tap could otherwise press ▶ again right after you stop.
+            if (Prefs.autoShieldOnStop(this) && !hasShield()) {
+                addShield(quiet = true)
+                toast("Stopped \u00B7 touch shield back on to block ghost touches")
+            }
+        } else startClicking()
     }
 
     private fun toggleEdit() {
@@ -898,16 +964,36 @@ class ClickerService : AccessibilityService() {
         }
         var offX = 0f
         var offY = 0f
+        var armed = false
+        var armCheck: Runnable? = null
         v.setOnTouchListener { view, e ->
             if (!editing) return@setOnTouchListener false
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { offX = e.rawX - lp.x; offY = e.rawY - lp.y }
-                MotionEvent.ACTION_MOVE -> {
-                    lp.x = (e.rawX - offX).toInt()
-                    lp.y = (e.rawY - offY).toInt()
-                    try { wm.updateViewLayout(view, lp) } catch (_: Exception) { }
+                MotionEvent.ACTION_DOWN -> {
+                    offX = e.rawX - lp.x
+                    offY = e.rawY - lp.y
+                    armed = !hasShield()
+                    if (!armed) armCheck = armControlAfterHold(view) { armed = true }
                 }
-                MotionEvent.ACTION_UP -> ClickerStore.setPos(this, t.index, lp.x + size / 2, lp.y + size / 2)
+                MotionEvent.ACTION_MOVE -> {
+                    if (!armed && !hasShield()) armed = true
+                    if (armed) {
+                        lp.x = (e.rawX - offX).toInt()
+                        lp.y = (e.rawY - offY).toInt()
+                        try { wm.updateViewLayout(view, lp) } catch (_: Exception) { }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    armCheck?.let { view.removeCallbacks(it) }
+                    armCheck = null
+                    resetHoldCue(view)
+                    if (armed || !hasShield()) ClickerStore.setPos(this, t.index, lp.x + size / 2, lp.y + size / 2)
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    armCheck?.let { view.removeCallbacks(it) }
+                    armCheck = null
+                    resetHoldCue(view)
+                }
             }
             true
         }

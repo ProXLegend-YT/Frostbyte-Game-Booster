@@ -208,6 +208,9 @@ object Prefs {
     fun fishDismissY(c: Context): Int = sp(c).getInt("fish_dismiss_y", 50)
     fun setFishDismissY(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_y", v).apply() }
     /** How many taps to send at the popup (1-3). */
-    fun fishDismissTaps(c: Context): Int = sp(c).getInt("fish_dismiss_taps", 2)
+    fun fishDismissTaps(c: Context): Int = sp(c).getInt("fish_dismiss_taps", 1)
     fun setFishDismissTaps(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_taps", v).apply() }
+    /** Re-arm the touch shield automatically when you press ■, so ghost touches can't restart the loop. */
+    fun autoShieldOnStop(c: Context): Boolean = sp(c).getBoolean("auto_shield_stop", true)
+    fun setAutoShieldOnStop(c: Context, v: Boolean) { sp(c).edit().putBoolean("auto_shield_stop", v).apply() }
 }

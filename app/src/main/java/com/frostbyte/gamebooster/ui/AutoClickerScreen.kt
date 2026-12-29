@@ -134,7 +134,8 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                 Text(
                     "Tap Show controls, open your game, drag the numbered circles onto the buttons you want tapped, then press \u25B6. " +
                         "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except the one tile " +
-                        "around the button being pressed; markers and buttons stay usable \u2014 hold the lock pill 5s to turn it off) \u00B7 \u2715 close.",
+                        "around the button being pressed; with the shield on, hold a button or marker 0.8s to use it, or hold " +
+                        "the lock pill 5s to turn the shield off) \u00B7 \u2715 close.",
                     color = Frost.Muted, fontSize = 12.sp,
                 )
                 Text(
@@ -158,6 +159,19 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { ClickerService.instance?.testTap(0) }) { Text("Test 1 (3s)", color = Frost.Cyan, fontSize = 12.sp) }
                         OutlinedButton(onClick = { ClickerService.instance?.testTap(1) }) { Text("Test 2 (3s)", color = Frost.Cyan, fontSize = 12.sp) }
+                    }
+                    var autoShield by remember { mutableStateOf(Prefs.autoShieldOnStop(context)) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Re-arm shield when stopping", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Turns the touch shield back on when you press \u23F8 so a ghost tap can't restart the loop.",
+                                color = Frost.Muted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = autoShield,
+                            onCheckedChange = { autoShield = it; Prefs.setAutoShieldOnStop(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
+                        )
                     }
                 } else {
                     Text("Switch the service on first (Step 1).", color = Frost.Warm, fontSize = 12.sp)
