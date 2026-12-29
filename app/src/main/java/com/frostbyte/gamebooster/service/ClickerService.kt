@@ -93,11 +93,11 @@ class ClickerService : AccessibilityService() {
         /** Minimum time between wake-guard re-locks, so a ghost touch storm can't hammer the system. */
         private const val GUARD_DEBOUNCE_MS = 300L
 
-        /** The shield is a fixed grid of touch-blocking tiles. Opening a hole never resizes a window —
-         *  it only flips FLAG_NOT_TOUCHABLE on the one tile over the button being pressed. 8x8 means
-         *  only ~1.6% of the screen is ever open, even during a long hold or fast-tap burst. */
-        private const val SHIELD_COLS = 8
-        private const val SHIELD_ROWS = 8
+        /** The shield is a fixed 4x4 grid of touch-blocking tiles. Opening a hole only flips
+         *  FLAG_NOT_TOUCHABLE on the one tile over the button being pressed — no window resizing,
+         *  and light enough for a heavy game like Roblox. */
+        private const val SHIELD_COLS = 4
+        private const val SHIELD_ROWS = 4
 
         /** Settle time after flipping a tile's flag before sending a gesture. */
         private const val SHIELD_OPEN_LEAD_MS = 180L
@@ -140,6 +140,8 @@ class ClickerService : AccessibilityService() {
     private var shieldPillLp: WindowManager.LayoutParams? = null
     private var openTile = -1
     private var fullPass = false   // legacy full pass-through for macro swipes
+    @Volatile
+    private var pendingShieldToggle = false
     private var holdAnimator: android.animation.ValueAnimator? = null
     private var idlePulse: android.animation.ObjectAnimator? = null
 
@@ -593,6 +595,11 @@ class ClickerService : AccessibilityService() {
                     val burstMs = Prefs.fishBurstMs(this@ClickerService).toLong().coerceAtLeast(100L)
                     val pauseMs = Prefs.fishPauseMs(this@ClickerService).toLong().coerceAtLeast(0L)
 
+                    if (pendingShieldToggle) {
+                        pendingShieldToggle = false
+                        if (hasShield()) removeShield() else addShield()
+                    }
+
                     val castAt = holdAt(hold, holdMs)
                     // "Wait after letting go" is measured from the exact moment the cast key was released.
                     val reelAt = castAt + holdMs + waitMs
@@ -662,7 +669,7 @@ class ClickerService : AccessibilityService() {
         val count = maxOf(1L, totalMs / interval)
         val maxStrokes = GestureDescription.getMaxStrokeCount().coerceIn(1, 20).toLong()
         val maxDur = GestureDescription.getMaxGestureDuration()
-        val maxBatch = maxOf(1L, minOf(4L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L)))
+        val maxBatch = maxOf(1L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L))
         val marker = markers[t.index]
         marker?.alpha = 1f
         withShieldHole(t.x, t.y) { startAt ->
@@ -1026,6 +1033,12 @@ class ClickerService : AccessibilityService() {
     // ------------------------------------------------------------------ touch shield (blocks ghost touches)
 
     internal fun toggleShield() {
+        // Adding/removing 16 overlay windows mid-gesture can disrupt an active tapping phase.
+        // Apply the switch at the next cycle boundary instead so the loop keeps repeating cleanly.
+        if (running) {
+            pendingShieldToggle = true
+            return
+        }
         if (hasShield()) removeShield() else addShield()
     }
 
@@ -1177,6 +1190,7 @@ class ClickerService : AccessibilityService() {
             shieldPillLp = null
             openTile = -1
             fullPass = false
+            pendingShieldToggle = false
             shieldRetries = 0
         }
     }
@@ -1254,9 +1268,10 @@ class ClickerService : AccessibilityService() {
         if (Prefs.clickerArmed(this)) {
             val intact = shieldTiles?.all { it.isAttachedToWindow } == true &&
                 shieldTileLps?.size == SHIELD_COLS * SHIELD_ROWS && shieldPill?.isAttachedToWindow != false
-            if (!intact) {
+            // Never tear down and rebuild the shield mid-gesture while a loop is tapping.
+            if (!intact && (!running || !hasShield())) {
                 if (shieldRetries < 3) { shieldRetries++; removeShield(persist = false); addShield(quiet = true) }
-            } else {
+            } else if (intact) {
                 shieldRetries = 0
             }
         }
