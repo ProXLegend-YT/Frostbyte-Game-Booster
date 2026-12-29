@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.frostbyte.gamebooster.data.Prefs
 import com.frostbyte.gamebooster.service.MusicService
+import com.frostbyte.gamebooster.service.ClickerService
+import com.frostbyte.gamebooster.service.RootDigitizer
 import com.frostbyte.gamebooster.ui.AfkScreen
 import com.frostbyte.gamebooster.ui.AppManagerScreen
 import com.frostbyte.gamebooster.ui.AutoClickerScreen
@@ -50,6 +52,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Frost.applyAmoled(Prefs.amoled(this))
         window.setBackgroundDrawable(ColorDrawable(Frost.Bg.toArgb()))
+        // Safety: if FrostByte was killed while the root digitizer guard was active, restore touch.
+        if (ClickerService.instance == null) RootDigitizer.restoreAsync(this)
         if (Prefs.musicEnabled(this)) MusicService.start(this)
         setContent { FrostByteTheme { FrostByteApp() } }
     }

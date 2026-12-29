@@ -43,6 +43,7 @@ import com.frostbyte.gamebooster.data.ClickerStore
 import com.frostbyte.gamebooster.data.MultiClickerStore
 import com.frostbyte.gamebooster.data.Prefs
 import com.frostbyte.gamebooster.service.ClickerService
+import com.frostbyte.gamebooster.service.RootDigitizer
 import com.frostbyte.gamebooster.system.Perms
 import com.frostbyte.gamebooster.ui.theme.Frost
 
@@ -164,6 +165,7 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                         Text("Dismiss stuck popup (Back)", color = Frost.Cyan, fontSize = 12.sp)
                     }
                     var autoShield by remember { mutableStateOf(Prefs.autoShieldOnStop(context)) }
+                    var clearOnStop by remember { mutableStateOf(Prefs.clearPopupOnStop(context)) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Re-arm shield when stopping", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -175,6 +177,37 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                             onCheckedChange = { autoShield = it; Prefs.setAutoShieldOnStop(context, it) },
                             colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
                         )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Send Back when stopping", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Clears a fishing popup that got stuck, so you don't have to respawn.",
+                                color = Frost.Muted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = clearOnStop,
+                            onCheckedChange = { clearOnStop = it; Prefs.setClearPopupOnStop(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
+                        )
+                    }
+                    var rootGuard by remember { mutableStateOf(Prefs.rootGhostGuard(context)) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Root ghost-touch guard (Magisk)", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Switches the physical touchscreen off while the shield is on \u2014 blocks hardware ghost touches completely. Hold the lock pill 5s to restore.",
+                                color = Frost.Muted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = rootGuard,
+                            onCheckedChange = { rootGuard = it; ClickerService.instance?.setRootGuard(it) ?: Prefs.setRootGhostGuard(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Frost.Bg, checkedTrackColor = Frost.Cyan),
+                        )
+                    }
+                    if (RootDigitizer.RootGuardArmed.get(context)) {
+                        OutlinedButton(onClick = {
+                            Thread { RootDigitizer.restore(); RootDigitizer.RootGuardArmed.set(context, false) }.start()
+                            version++
+                        }) { Text("Restore touchscreen now", color = Frost.Good, fontSize = 12.sp) }
                     }
                 } else {
                     Text("Switch the service on first (Step 1).", color = Frost.Warm, fontSize = 12.sp)
@@ -369,6 +402,7 @@ private fun FishingCard() {
     var dismissX by remember { mutableFloatStateOf(Prefs.fishDismissX(context).toFloat()) }
     var dismissY by remember { mutableFloatStateOf(Prefs.fishDismissY(context).toFloat()) }
     var dismissTaps by remember { mutableFloatStateOf(Prefs.fishDismissTaps(context).toFloat()) }
+    var dismissDelay by remember { mutableFloatStateOf(Prefs.fishDismissDelayMs(context) / 1000f) }
 
     GlassCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -426,12 +460,15 @@ private fun FishingCard() {
                     FishSlider("Popup tap Y (top to bottom)", "${dismissY.toInt()}%", dismissY, 10f..90f, 16) {
                         dismissY = it; Prefs.setFishDismissY(context, it.toInt())
                     }
+                    FishSlider("Wait for catch popup", "%.1f s".format(dismissDelay), dismissDelay, 0f..3f, 5) {
+                        dismissDelay = it; Prefs.setFishDismissDelayMs(context, (it * 1000).toInt())
+                    }
                     FishSlider("Taps to dismiss", "${dismissTaps.toInt()}", dismissTaps, 1f..3f, 1) {
                         dismissTaps = it; Prefs.setFishDismissTaps(context, it.toInt())
                     }
                 }
                 Text(
-                    "Tip: tune the hold time by watching the charge meter on your first casts. Games may not allow automation: use it at your own risk.",
+                    "Tip: if a catch popup ever gets stuck, shorten 'Keep tapping for' so taps stop as soon as the reel finishes, or turn off the dismiss tap. Games may not allow automation: use it at your own risk.",
                     color = Frost.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp),
                 )
             }

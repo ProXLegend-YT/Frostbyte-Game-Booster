@@ -213,4 +213,13 @@ object Prefs {
     /** Re-arm the touch shield automatically when you press ■, so ghost touches can't restart the loop. */
     fun autoShieldOnStop(c: Context): Boolean = sp(c).getBoolean("auto_shield_stop", true)
     fun setAutoShieldOnStop(c: Context, v: Boolean) { sp(c).edit().putBoolean("auto_shield_stop", v).apply() }
+    /** Send Android Back once when stopping, to clear a fishing popup that got stuck on screen. */
+    fun clearPopupOnStop(c: Context): Boolean = sp(c).getBoolean("clear_popup_stop", true)
+    fun setClearPopupOnStop(c: Context, v: Boolean) { sp(c).edit().putBoolean("clear_popup_stop", v).apply() }
+    /** How long after reeling before the dismiss tap fires (ms). */
+    fun fishDismissDelayMs(c: Context): Int = sp(c).getInt("fish_dismiss_delay", 400)
+    fun setFishDismissDelayMs(c: Context, v: Int) { sp(c).edit().putInt("fish_dismiss_delay", v).apply() }
+    /** Root/Magisk: switch the physical touchscreen off while the shield is on (zero ghost touches). */
+    fun rootGhostGuard(c: Context): Boolean = sp(c).getBoolean("root_ghost_guard", true)
+    fun setRootGhostGuard(c: Context, v: Boolean) { sp(c).edit().putBoolean("root_ghost_guard", v).apply() }
 }

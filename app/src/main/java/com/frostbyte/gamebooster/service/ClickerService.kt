@@ -261,6 +261,7 @@ class ClickerService : AccessibilityService() {
         multi.teardown(forgetSession)
         stopClickingInternal(persist = false)
         removeShield(persist = false)
+        applyRootGuard(false)
         removeAllViews()
         stopKeepAlive()
         releaseWake()
@@ -704,7 +705,7 @@ class ClickerService : AccessibilityService() {
         val x = (sw * Prefs.fishDismissX(this) / 100f).toInt().coerceIn(0, sw - 1)
         val y = (sh * Prefs.fishDismissY(this) / 100f).toInt().coerceIn(0, sh - 1)
         val taps = Prefs.fishDismissTaps(this).coerceIn(1, 3)
-        delay(400)   // let the catch animation / popup appear first
+        delay(Prefs.fishDismissDelayMs(this).toLong().coerceIn(0L, 3000L))   // let the catch animation / popup appear
         withShieldHole(x, y) { startAt ->
             for (k in 0 until taps) {
                 if (!running) return@withShieldHole
@@ -934,6 +935,7 @@ class ClickerService : AccessibilityService() {
                 addShield(quiet = true)
                 toast("Stopped \u00B7 touch shield back on to block ghost touches")
             }
+            if (Prefs.clearPopupOnStop(this)) performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
         } else startClicking()
     }
 
@@ -1121,7 +1123,32 @@ class ClickerService : AccessibilityService() {
         Prefs.setClickerArmed(this, true)
         armWakeGuard()
         startWatchdog()
+        applyRootGuard(true)
         if (!quiet) toast("Touch shield on: only the tile around each button you press opens; the rest blocks ghost touches. Hold the lock 5s to turn it off.")
+    }
+
+    /** With Magisk/root, disabling the physical digitizer makes hardware ghost touches impossible
+     *  while our accessibility gestures still reach the game. Always restored when the shield drops. */
+    private fun applyRootGuard(enable: Boolean) {
+        if (!enable && !RootDigitizer.RootGuardArmed.get(this) && !RootDigitizer.isDisabled()) return
+        if (enable && !Prefs.rootGhostGuard(this)) return
+        Thread {
+            if (enable) {
+                val ok = RootDigitizer.disable()
+                RootDigitizer.RootGuardArmed.set(this, ok)
+                if (ok) main.post { toast("Root ghost guard ON: physical touchscreen off \u00B7 hold the lock pill 5s to restore it.") }
+            } else {
+                RootDigitizer.restore()
+                RootDigitizer.RootGuardArmed.set(this, false)
+            }
+        }.start()
+    }
+
+    /** Called from Settings / Auto Clicker when the user toggles the root guard switch. */
+    fun setRootGuard(enabled: Boolean) {
+        Prefs.setRootGhostGuard(this, enabled)
+        applyRootGuard(enabled && hasShield())
+        if (!enabled) toast("Root ghost guard off: physical touchscreen restored")
     }
 
     /** A small idle pulse so the pill reads as "alive" rather than a dead sticker. */
@@ -1192,6 +1219,7 @@ class ClickerService : AccessibilityService() {
             fullPass = false
             pendingShieldToggle = false
             shieldRetries = 0
+            applyRootGuard(false)
         }
     }
 
