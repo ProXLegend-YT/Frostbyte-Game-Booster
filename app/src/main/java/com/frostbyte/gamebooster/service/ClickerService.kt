@@ -94,10 +94,10 @@ class ClickerService : AccessibilityService() {
         private const val GUARD_DEBOUNCE_MS = 300L
 
         /** The shield is a fixed grid of touch-blocking tiles. Opening a hole never resizes a window —
-         *  it only flips FLAG_NOT_TOUCHABLE on the one tile over the button being pressed. 6x6 means
-         *  only ~2.8% of the screen is ever open, even during a long hold or fast-tap burst. */
-        private const val SHIELD_COLS = 6
-        private const val SHIELD_ROWS = 6
+         *  it only flips FLAG_NOT_TOUCHABLE on the one tile over the button being pressed. 8x8 means
+         *  only ~1.6% of the screen is ever open, even during a long hold or fast-tap burst. */
+        private const val SHIELD_COLS = 8
+        private const val SHIELD_ROWS = 8
 
         /** Settle time after flipping a tile's flag before sending a gesture. */
         private const val SHIELD_OPEN_LEAD_MS = 180L
@@ -513,6 +513,12 @@ class ClickerService : AccessibilityService() {
         }
     }
 
+    /** Sends Android's Back action to close a fishing/reward popup that got stuck on screen. */
+    fun dismissStuckPopup() {
+        performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        toast("Sent Back to dismiss a stuck popup")
+    }
+
     // ------------------------------------------------------------------ running
 
     private fun startClicking(quiet: Boolean = false) {
@@ -647,21 +653,23 @@ class ClickerService : AccessibilityService() {
         return startAt
     }
 
-    /** Taps one spot [rate] times a second for [totalMs]. Batches are capped by both Android's stroke count
-     *  and max gesture duration, and every batch is scheduled against the phase start so the speed stays exact. */
+    /** Taps one spot [rate] times a second for [totalMs]. Short batches keep each system gesture small
+     *  while every batch is scheduled against the phase start so the tap speed stays exact. The shield's
+     *  hole is only 1/64 of the screen (8x8 grid) and closes as soon as the burst ends. */
     private suspend fun burstAt(t: ClickTarget, rate: Int, totalMs: Long) {
         val interval = 1000L / rate.coerceIn(1, 20)
         val tapMs = minOf(40L, maxOf(10L, interval - 8L))
         val count = maxOf(1L, totalMs / interval)
         val maxStrokes = GestureDescription.getMaxStrokeCount().coerceIn(1, 20).toLong()
         val maxDur = GestureDescription.getMaxGestureDuration()
-        val maxBatch = maxOf(1L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L))
+        val maxBatch = maxOf(1L, minOf(4L, minOf(maxStrokes, (maxDur - tapMs) / interval + 1L)))
         val marker = markers[t.index]
         marker?.alpha = 1f
         withShieldHole(t.x, t.y) { startAt ->
             try {
                 var i = 0L
                 while (i < count) {
+                    if (!running) break
                     val batch = minOf(maxBatch, count - i).toInt()
                     val b = GestureDescription.Builder()
                     for (k in 0 until batch) {

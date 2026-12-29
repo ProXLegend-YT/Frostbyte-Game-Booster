@@ -160,6 +160,9 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                         OutlinedButton(onClick = { ClickerService.instance?.testTap(0) }) { Text("Test 1 (3s)", color = Frost.Cyan, fontSize = 12.sp) }
                         OutlinedButton(onClick = { ClickerService.instance?.testTap(1) }) { Text("Test 2 (3s)", color = Frost.Cyan, fontSize = 12.sp) }
                     }
+                    OutlinedButton(onClick = { ClickerService.instance?.dismissStuckPopup() }) {
+                        Text("Dismiss stuck popup (Back)", color = Frost.Cyan, fontSize = 12.sp)
+                    }
                     var autoShield by remember { mutableStateOf(Prefs.autoShieldOnStop(context)) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
