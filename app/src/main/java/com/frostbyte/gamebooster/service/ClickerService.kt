@@ -692,7 +692,7 @@ class ClickerService : AccessibilityService() {
         delay(400)   // let the catch animation / popup appear first
         withShieldHole(x, y) { startAt ->
             for (k in 0 until taps) {
-                if (!isActive || !running) return@withShieldHole
+                if (!running) return@withShieldHole
                 delayUntil(startAt + k * 300L)
                 val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
                 val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 40L)).build()
