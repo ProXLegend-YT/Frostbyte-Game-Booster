@@ -136,7 +136,7 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                     "Tap Show controls, open your game, drag the numbered circles onto the buttons you want tapped, then press \u25B6. " +
                         "\u270E edit positions \u00B7 \uD83D\uDEE1 touch shield (blocks ghost touches everywhere except the one tile " +
                         "around the button being pressed; with the shield on, hold a button or marker 0.8s to use it, or hold " +
-                        "the lock pill 5s to turn the shield off) \u00B7 \u2715 close.",
+                        "the lock pill 5s (or Volume Down 3s with the root guard) to turn the shield off) \u00B7 \u2715 close.",
                     color = Frost.Muted, fontSize = 12.sp,
                 )
                 Text(
@@ -194,7 +194,7 @@ fun AutoClickerScreen(onBack: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Root ghost-touch guard (Magisk)", color = Frost.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Switches the physical touchscreen off while the shield is on \u2014 blocks hardware ghost touches completely. Hold the lock pill 5s to restore.",
+                            Text("Switches the physical touchscreen off while the shield is on \u2014 blocks hardware ghost touches completely. Hold Volume Down 3s to unlock and restore touch.",
                                 color = Frost.Muted, fontSize = 11.sp)
                         }
                         Switch(

@@ -1,6 +1,7 @@
 package com.frostbyte.gamebooster.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.app.Notification
@@ -27,6 +28,7 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -142,6 +144,9 @@ class ClickerService : AccessibilityService() {
     private var fullPass = false   // legacy full pass-through for macro swipes
     @Volatile
     private var pendingShieldToggle = false
+    private var volDownAt = 0L
+    private var volHoldJob: Job? = null
+    private var lastRootScreenOn = 0L
     private var holdAnimator: android.animation.ValueAnimator? = null
     private var idlePulse: android.animation.ObjectAnimator? = null
 
@@ -162,8 +167,15 @@ class ClickerService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        // Receive hardware Volume keys so we can unlock even while the physical digitizer is off.
+        try {
+            serviceInfo = serviceInfo?.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            }
+        } catch (_: Exception) { }
         if (!scope.isActive) scope = newScope()   // the same object can be re-bound after a teardown
         instance = this
+        if (!Prefs.clickerArmed(this)) RootDigitizer.restoreAsync(this)   // clear any stale guard
         restoreSession()
         main.post { recordLastExit() }   // a slow system call: never let it delay the restore
     }
@@ -241,6 +253,47 @@ class ClickerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* we never read the screen */ }
 
     override fun onInterrupt() { /* nothing to interrupt */ }
+
+    /** Emergency unlock that works even with the physical touchscreen switched off: hold Volume Down
+     *  for 3 seconds to turn the shield off, restore the digitizer and stop any running loop. */
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        val guarded = RootDigitizer.RootGuardArmed.get(this) || RootDigitizer.isDisabled()
+        if (!guarded && !hasShield()) return false   // normal volume buttons when shield is off
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0 && volDownAt == 0L) {
+                    volDownAt = SystemClock.elapsedRealtime()
+                    volHoldJob?.cancel()
+                    volHoldJob = scope.launch {
+                        delay(3000L)
+                        if (volDownAt != 0L && (RootDigitizer.RootGuardArmed.get(this@ClickerService) ||
+                                    RootDigitizer.isDisabled() || hasShield())) {
+                            volDownAt = 0L
+                            unlockFromRootGuard()
+                        }
+                    }
+                    toast("Keep holding Volume Down for 3s to unlock and restore touch")
+                }
+                return true   // consume so the volume doesn't change while shielded
+            }
+            KeyEvent.ACTION_UP, KeyEvent.ACTION_CANCEL -> {
+                volDownAt = 0L
+                volHoldJob?.cancel()
+                volHoldJob = null
+                return true
+            }
+            else -> return true
+        }
+    }
+
+    /** Turns everything off and restores the physical touchscreen. */
+    private fun unlockFromRootGuard() {
+        stopClickingInternal(persist = true)
+        removeShield(persist = true)
+        applyRootGuard(false)
+        toast("Touch restored \u00B7 shield off and auto clicker stopped")
+    }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         // Still switched on in Settings = Android restarted us (keep the session so it comes back).
@@ -1124,7 +1177,7 @@ class ClickerService : AccessibilityService() {
         armWakeGuard()
         startWatchdog()
         applyRootGuard(true)
-        if (!quiet) toast("Touch shield on: only the tile around each button you press opens; the rest blocks ghost touches. Hold the lock 5s to turn it off.")
+        if (!quiet) toast("Touch shield on: only the tile around each button opens; the rest blocks ghost touches. Hold the lock pill 5s, or Volume Down 3s, to turn it off.")
     }
 
     /** With Magisk/root, disabling the physical digitizer makes hardware ghost touches impossible
@@ -1136,7 +1189,7 @@ class ClickerService : AccessibilityService() {
             if (enable) {
                 val ok = RootDigitizer.disable()
                 RootDigitizer.RootGuardArmed.set(this, ok)
-                if (ok) main.post { toast("Root ghost guard ON: physical touchscreen off \u00B7 hold the lock pill 5s to restore it.") }
+                if (ok) main.post { toast("Root ghost guard ON: touchscreen off \u00B7 hold Volume Down 3s to unlock and restore touch.") }
             } else {
                 RootDigitizer.restore()
                 RootDigitizer.RootGuardArmed.set(this, false)
@@ -1236,6 +1289,16 @@ class ClickerService : AccessibilityService() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (!hasShield()) return
                 val now = SystemClock.elapsedRealtime()
+                // Backup escape hatch if key filtering is blocked by the OEM: turn the screen on twice quickly.
+                if (Intent.ACTION_SCREEN_ON == intent.action &&
+                    (RootDigitizer.RootGuardArmed.get(this@ClickerService) || RootDigitizer.isDisabled())) {
+                    if (now - lastRootScreenOn < 3000L) {
+                        lastRootScreenOn = 0L
+                        unlockFromRootGuard()
+                        return
+                    }
+                    lastRootScreenOn = now
+                }
                 if (now - lastGuardLock < GUARD_DEBOUNCE_MS) return   // don't hammer the system during a touch storm
                 lastGuardLock = now
                 performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)

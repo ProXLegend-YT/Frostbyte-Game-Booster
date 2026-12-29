@@ -1,6 +1,7 @@
 package com.frostbyte.gamebooster.service
 
 import android.content.Context
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -74,13 +75,20 @@ object RootDigitizer {
         }.start()
     }
 
-    /** Remembers across process death whether we may have left the digitizer disabled. */
+    /** Remembers across process death whether we may have left the digitizer disabled.
+     *  Tied to the current boot, so after a reboot the flag is ignored and everything is normal. */
     object RootGuardArmed {
         private const val KEY = "root_digitizer_disabled"
-        fun get(c: Context): Boolean =
-            c.applicationContext.getSharedPreferences("frostbyte", Context.MODE_PRIVATE).getBoolean(KEY, false)
+        private const val BOOT = "root_digitizer_boot"
+        private fun boot(c: Context): Int =
+            try { Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0) } catch (_: Exception) { 0 }
+        fun get(c: Context): Boolean {
+            val s = c.applicationContext.getSharedPreferences("frostbyte", Context.MODE_PRIVATE)
+            return s.getBoolean(KEY, false) && s.getInt(BOOT, -1) == boot(c)
+        }
         fun set(c: Context, v: Boolean) {
-            c.applicationContext.getSharedPreferences("frostbyte", Context.MODE_PRIVATE).edit().putBoolean(KEY, v).apply()
+            val s = c.applicationContext.getSharedPreferences("frostbyte", Context.MODE_PRIVATE)
+            s.edit().putBoolean(KEY, v).putInt(BOOT, if (v) boot(c) else -1).apply()
         }
     }
 
