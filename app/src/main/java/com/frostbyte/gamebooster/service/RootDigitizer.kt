@@ -53,9 +53,22 @@ object RootDigitizer {
         val res = run("echo 0 > '$node' && cat '$node'", viaShizuku)
         if (res == "0") {
             disabled = true
+            startWatchdog(node, viaShizuku)
             return true
         }
         return false
+    }
+
+    /** Detached root safety net: if FrostByte is force-stopped, crashes, or the session ends while
+     *  the digitizer is off, restore `enabled=1` within 2 seconds — no reboot or touch needed. */
+    private fun startWatchdog(node: String, viaShizuku: Boolean) {
+        val script = "setsid sh -c 'n=\"$node\"; i=0; while [ \$i -lt 21600 ]; do sleep 2; i=\$((i+1)); " +
+            "if ! pidof com.frostbyte.gamebooster >/dev/null 2>&1 || [ \"\$(cat \"\$n\" 2>/dev/null)\" != \"0\" ]; then " +
+            "echo 1 > \"\$n\"; exit 0; fi; done; echo 1 > \"\$n\"' </dev/null >/dev/null 2>&1 &"
+        try {
+            val p = Priv.spawn(script, viaShizuku)
+            try { p.waitFor(3, TimeUnit.SECONDS) } catch (_: Exception) { }
+        } catch (_: Exception) { }
     }
 
     /** Restores the physical touchscreen so the phone is fully usable again. */
